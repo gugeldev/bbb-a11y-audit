@@ -8,7 +8,10 @@ import { BrowserContext, Page as PlaywrightPage } from '@playwright/test';
  * outside its own body. Messages are pushed to `window.a11yAuditLog`; the AuditRecorder drains it.
  */
 export function announcementRecorderScript() {
-  const SELECTOR = '[aria-live]:not([aria-live="off"]),[role="status"],[role="alert"],[role="log"]';
+  // A form control with aria-live (the slide <select>) is not announced by screen readers: its
+  // option text would be logged as an announcement that never happens.
+  const SELECTOR =
+    ':is([aria-live]:not([aria-live="off"]),[role="status"],[role="alert"],[role="log"]):not(select,input,textarea)';
   // A region that appears this close to its message was inserted together with it.
   const INSERTED_WITH_MESSAGE_MS = 100;
   const MAX_TEXT = 240;

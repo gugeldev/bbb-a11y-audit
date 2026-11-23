@@ -61,6 +61,19 @@ test('records only what was added to a growing region, and nothing when it shrin
   expect((await drain(page)).map((item) => item.text)).toEqual(['second', 'zero']);
 });
 
+test('ignores aria-live on form controls, whose option text screen readers do not announce', async ({ page }) => {
+  await change(page, () =>
+    document.body.insertAdjacentHTML(
+      'beforeend',
+      '<select id="slides" aria-live="polite" aria-relevant="all"><option>Slide 1</option></select>',
+    ),
+  );
+  await change(page, () =>
+    document.getElementById('slides')!.insertAdjacentHTML('beforeend', '<option>Slide 2</option>'),
+  );
+  expect(await drain(page)).toEqual([]);
+});
+
 test('records the same message again after the region was emptied', async ({ page }) => {
   await change(page, () => (document.getElementById('status')!.textContent = 'Saved'));
   await change(page, () => (document.getElementById('status')!.textContent = ''));
