@@ -101,6 +101,25 @@ The EN 301 549 clause for each is `9.` + the number (1.1.1 → 9.1.1.1).
 | 4.1.2 Name, Role, Value | A | S R V | Custom controls expose role, name and state (`aria-pressed` on mute/webcam toggles, `aria-expanded` on menus, `aria-checked` on toggles, `aria-selected` on tabs). axe: `button-name`, `aria-*`, `nested-interactive`. |
 | 4.1.3 Status Messages | AA | S V | Toasts, chat messages, user join/leave, raise hand, poll results, connection status announced without focus (`screenreader-alert`, live regions mounted before content changes). |
 
+### Deciding 4.1 from tool output
+
+A tool hit is a candidate; it becomes a finding only through its effect on what a screen reader gets, read in `aria/*.yml` (Chromium's accessibility tree). Each case below was checked by hand on BBB 4.1 with VoiceOver and Chrome's tree.
+
+**4.1.2: a failure only when a name, role or state reaches the screen reader wrong or missing.**
+
+- `button-name` and the other missing-name rules: report exactly the nodes that fail. When a set of similar controls is partly named (only the first emoji-mart category tab lacks a name), the finding names that one and says the rest pass; check the siblings in the tree before writing "the tabs".
+- `nested-interactive` fails when the tree shows a consequence: the outer element is announced with a meaningless role (`aria-roledescription="interactive"`) or a wrong state (enabled around a disabled button), or the inner control is ignored. A link inside a `role="button"` that the tree still exposes as `link` with a name, and that Tab reaches, is a best practice: leave it out.
+- `aria-allowed-attr` (an ARIA attribute the role does not allow, such as `aria-selected` or `aria-posinset` on `<button>`): the browser ignores it and nothing wrong reaches the screen reader. Leave it out.
+- `aria-valid-attr-value` counts only through what it breaks. `aria-details` given text instead of an id, so a button loses its name, is a 4.1.2 failure. `aria-controls` pointing to a missing id (tabs without a `tabpanel`) leaves every tab with name, role and state; the tab → panel relationship is 1.3.1, outside guideline 4.1.
+- `aria-haspopup` missing on a menu button is a best practice; missing `aria-expanded` is the failure.
+
+**4.1.3: requires status messages to reach the screen reader; it says nothing against announcing too much.**
+
+- A region that announces too often (a countdown inside `aria-live`, ticking every second) passes 4.1.3. Report it as a usability bug only when it is clearly harmful, never as a 4.1.3 failure.
+- Two identical alerts collapsed into one announcement ("New message" once for two messages) is fine when the rest is still visible (unread count). Not a finding.
+- `regionCreatedWithMessage: true` on a non-alert region is the real failure pattern: the guest lobby message was shown and VoiceOver stayed silent.
+- A `role="status"` named only by `aria-label` (a spinner) is exposed; putting the text inside is a best practice.
+
 ## Beyond WCAG: EN 301 549 clause 9
 
 These are part of clause 9 but are not WCAG success criteria. Report failures with `"standard": "EN"`.

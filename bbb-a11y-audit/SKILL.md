@@ -69,6 +69,7 @@ When it can run, follow "Running the runtime layer" in `references/bbb-map.md` w
 - Map each axe violation to its criterion via the `wcag…` tag. Group by rule and root cause across states and scenarios (the same rule in many states is usually one finding). Trace selectors to source files.
 - Treat `incomplete` and the custom checks (`keyboard.noOutlineOrShadow`, `keyboard.obscured`, `reflow.offenders`, `textSpacing.newlyClipped`, `nonTextContrast`) as candidates: confirm before reporting. Rejected ones go to `discarded`.
 - Read `announcements` (what reached live regions, per actor and moment) for 4.1.3 and 4.1.2: a moment with no announcement where one is expected (someone left, a poll started) is a candidate; `regionCreatedWithMessage: true` means the region was inserted with its text and may not be read.
+- Before turning a 4.1 candidate into a finding, apply "Deciding 4.1 from tool output" in `references/criteria.md`: several axe rules and announcement patterns look like failures and are not.
 - Look at the screenshots of states with findings (`raw/runtime/shots/`), and attach `shots` to findings (see `references/rubric.md`) so the report shows where each problem is.
 - A state with `ok: false` or a check with an error means it was not audited. List it under `meta.notCovered`; do not mark its criteria `pass` because of it.
 
