@@ -72,6 +72,8 @@ html.theming *, html.theming *::before, html.theming *::after {
 [data-tone=low] { --t: var(--low); --t-bg: var(--low-bg); }
 [data-tone=now] { --t: var(--now); --t-bg: var(--now-bg); }
 [data-tone=backlog] { --t: var(--backlog); --t-bg: var(--backlog-bg); }
+[data-tone=covered] { --t: var(--pass); --t-bg: var(--pass-bg); }
+.pr-link { color: var(--now); text-decoration: underline; text-underline-offset: 2px; }
 
 .chip, .chip-q { display: inline-flex; align-items: center; gap: 6px; padding: 2px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 500; line-height: 1.5; white-space: nowrap; }
 .chip { color: var(--t); background: var(--t-bg); }
@@ -453,6 +455,7 @@ __DATA__
     c.axe = (D.axeEvidence || {})[c.num] || null;
   });
 
+  var BUCKETS = ['now', 'backlog', 'covered'];
   var F = (D.findings || []).map(function (f) {
     var o = Object.assign({}, f);
     if (!o.bucket) o.bucket = (o.effort === 'L' || o.external) ? 'backlog' : 'now';
@@ -461,7 +464,7 @@ __DATA__
     return o;
   });
   F.sort(function (a, b) {
-    return (a.bucket === b.bucket ? 0 : a.bucket === 'now' ? -1 : 1) || IMP.indexOf(a.impact) - IMP.indexOf(b.impact) || EFF.indexOf(a.effort) - EFF.indexOf(b.effort) || a.criterion.localeCompare(b.criterion);
+    return BUCKETS.indexOf(a.bucket) - BUCKETS.indexOf(b.bucket) || IMP.indexOf(a.impact) - IMP.indexOf(b.impact) || EFF.indexOf(a.effort) - EFF.indexOf(b.effort) || a.criterion.localeCompare(b.criterion);
   });
   var byId = {};
   F.forEach(function (f) { byId[f.id] = f; });
@@ -469,7 +472,8 @@ __DATA__
   var stateIdx = {};
   (D.scenarios || []).forEach(function (s) { s.states.forEach(function (st) { stateIdx[st.key] = { name: st.name, scen: s.name, vp: st.viewport }; }); });
 
-  var nNow = F.filter(function (f) { return f.bucket === 'now'; }).length, nBack = F.length - nNow;
+  var nNow = F.filter(function (f) { return f.bucket === 'now'; }).length, nBack = F.filter(function (f) { return f.bucket === 'backlog'; }).length, nCov = F.length - nNow - nBack;
+  function prLinks(f) { return (f.coveredBy || []).map(function (c) { return '<a class="pr-link" href="' + esc(c.url) + '" target="_blank" rel="noopener">' + esc(c.ref) + '</a>'; }).join(', '); }
 
   // ---------- Tópico ----------
   function labelOf(s) {
@@ -580,7 +584,7 @@ __DATA__
   else v = { tone: 'pass', label: 'Conforme', icon: 'check' };
   var tw = TOPIC ? ' do tópico' : '';
   v.sentence = cnt.fail
-    ? (cnt.fail === total ? (total === 1 ? 'O único critério' + tw + ' falha' : 'Os ' + total + ' critérios' + tw + ' falham') : cnt.fail + ' de ' + total + ' critérios' + tw + ' falham') + '. ' + plural(nNow, 'achado', 'achados') + ' para corrigir nesta fase e ' + nBack + ' no backlog.'
+    ? (cnt.fail === total ? (total === 1 ? 'O único critério' + tw + ' falha' : 'Os ' + total + ' critérios' + tw + ' falham') : cnt.fail + ' de ' + total + ' critérios' + tw + ' falham') + '. ' + plural(nNow, 'achado', 'achados') + ' para corrigir nesta fase e ' + nBack + ' no backlog' + (nCov ? ', mais ' + plural(nCov, 'já coberto', 'já cobertos') + ' por PR aberto' : '') + '.'
     : enCrits.length ? plural(F.length, 'achado', 'achados') + ' em cláusulas da EN 301 549.'
     : cnt.notcov ? cnt.notcov + ' de ' + total + ' critérios ainda não foram cobertos.'
     : cnt.human ? 'Nenhuma falha. ' + plural(cnt.human, 'critério precisa', 'critérios precisam') + ' de teste com uma pessoa.'
@@ -638,7 +642,7 @@ __DATA__
     return '<li><button class="row" type="button" data-go="finding" data-id="' + esc(f.id) + '" data-from="' + esc(fromStr(from)) + '" data-k="row-' + esc(f.id) + '">' +
       '<span class="row-imp"><span class="chip" data-tone="' + f.impact + '">' + L.impact[f.impact] + '</span></span>' +
       '<span class="row-main"><span class="row-t">' + esc(f.title) + '</span><span class="row-l">' + (opts.crit ? esc(f.criterion) + ' · ' : '') + esc(shortPath(f.location.file) + (f.location.line ? ':' + f.location.line : '')) + '</span></span>' +
-      '<span class="row-end">' + (opts.backlogChip && f.bucket === 'backlog' ? '<span class="chip hide-sm" data-tone="backlog">Backlog</span>' : '') + svg('right', 16, 2, 'class="row-arrow"') + '</span>' +
+      '<span class="row-end">' + (opts.backlogChip && f.bucket === 'backlog' ? '<span class="chip hide-sm" data-tone="backlog">Backlog</span>' : '') + (opts.backlogChip && f.bucket === 'covered' ? '<span class="chip hide-sm" data-tone="covered">Já coberto</span>' : '') + svg('right', 16, 2, 'class="row-arrow"') + '</span>' +
       '</button></li>';
   }
   function groupCard(head, items) { return '<div class="card list">' + head + '<ul style="list-style: none; display: flex; flex-direction: column">' + items + '</ul></div>'; }
@@ -788,6 +792,21 @@ __DATA__
         return groupCard('<h3 style="display: flex; flex-direction: column; gap: 2px; padding: 12px 16px 8px"><span class="label">Motivo</span><span style="font-size: 14.5px; font-weight: 600">' + esc(r) + ' <span class="tnum" style="font-weight: 400; color: var(--fg-3)">' + reasons[r].length + '</span></span></h3>',
           reasons[r].map(function (f) { return rowHtml(f, { kind: 'overview' }, { crit: true }); }).join(''));
       }).join('') + '</div>' : '<p class="empty" style="color: var(--fg-3)">Nada no backlog.</p>') + '</section>';
+
+    // Já coberto por PR aberto, por PR
+    var prs = {}, prOrder = [];
+    F.filter(function (f) { return f.bucket === 'covered'; }).forEach(function (f) {
+      var k = prLinks(f);
+      if (!prs[k]) { prs[k] = []; prOrder.push(k); }
+      prs[k].push(f);
+    });
+    if (prOrder.length) html += '<section class="sec" aria-labelledby="h-o-cov"><div class="sec-head">' +
+      '<div style="display: flex; align-items: baseline; gap: 10px"><h2 id="h-o-cov" class="h2">Já coberto por PR</h2><span class="tnum muted">' + nCov + '</span></div>' +
+      '<p class="lead">Achados que um PR já aberto corrige. Não viram issue nova; se o PR for fechado sem merge, voltam para esta fase.</p></div>' +
+      '<div class="sec stg">' + prOrder.map(function (k) {
+        return groupCard('<h3 style="display: flex; flex-direction: column; gap: 2px; padding: 12px 16px 8px"><span class="label">Corrigido em</span><span style="font-size: 14.5px; font-weight: 600">' + k + ' <span class="tnum" style="font-weight: 400; color: var(--fg-3)">' + prs[k].length + '</span></span></h3>',
+          prs[k].map(function (f) { return rowHtml(f, { kind: 'overview' }, { crit: true }); }).join(''));
+      }).join('') + '</div></section>';
     return html + '</div>';
   }
 
@@ -829,6 +848,10 @@ __DATA__
       if (back.length) {
         var rs = Array.from(new Set(back.map(function (f) { return f.backlogReason; }))).join(' ');
         html += groupCard('<h3 style="display: flex; flex-direction: column; gap: 2px; padding: 12px 16px 8px"><span class="grp-h" style="padding: 0"><span>Backlog</span><span class="tnum">' + back.length + '</span></span><span style="font-size: 13px; font-weight: 400; color: var(--fg-2)">Motivo: ' + esc(rs) + '</span></h3>', back.map(function (f) { return rowHtml(f, from); }).join(''));
+      }
+      var cov = ci.fs.filter(function (f) { return f.bucket === 'covered'; });
+      if (cov.length) {
+        html += groupCard('<h3 style="display: flex; flex-direction: column; gap: 2px; padding: 12px 16px 8px"><span class="grp-h" style="padding: 0"><span>Já coberto por PR</span><span class="tnum">' + cov.length + '</span></span><span style="font-size: 13px; font-weight: 400; color: var(--fg-2)">Corrigido em: ' + Array.from(new Set(cov.map(prLinks))).join(', ') + '</span></h3>', cov.map(function (f) { return rowHtml(f, from); }).join(''));
       }
       html += '</section>';
     } else if (S.ctab === 'axe') {
@@ -898,7 +921,7 @@ __DATA__
     var html = '<article aria-labelledby="h-achado" style="display: flex; flex-direction: column; gap: 24px">' +
       '<div style="display: flex; flex-direction: column; gap: 14px">' +
         '<div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap">' +
-          '<span style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap"><span class="chip" data-tone="' + f.impact + '">Impacto ' + L.impact[f.impact].toLowerCase() + '</span><span class="chip" data-tone="' + f.bucket + '">' + (f.bucket === 'now' ? 'Corrigir nesta fase' : 'Backlog') + '</span>' +
+          '<span style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap"><span class="chip" data-tone="' + f.impact + '">Impacto ' + L.impact[f.impact].toLowerCase() + '</span><span class="chip" data-tone="' + f.bucket + '">' + ({ now: 'Corrigir nesta fase', backlog: 'Backlog', covered: 'Já coberto por PR' })[f.bucket] + '</span>' +
             (f.status === 'new' && m.previousRun ? '<span class="chip-q">Novo nesta rodada</span>' : '') + (f.status === 'regressed' ? '<span class="chip" data-tone="fail">Regressão</span>' : '') + '</span>' +
           '<span style="display: flex; align-items: center; gap: 4px">' +
             '<span class="tnum" style="font-size: 13px; color: var(--fg-3); padding: 0 6px">' + (i + 1) + ' de ' + ctx.length + '</span>' +
@@ -907,6 +930,7 @@ __DATA__
           '</span></div>' +
         '<h2 id="h-achado" tabindex="-1" class="balance" style="font-size: clamp(22px, 2.4vw, 28px); font-weight: 600; letter-spacing: -0.02em; line-height: 1.2">' + esc(f.title) + '</h2>' +
         (f.bucket === 'backlog' ? '<p style="font-size: 14px; color: var(--fg-2)"><span style="font-weight: 600">Motivo do backlog:</span> ' + esc(f.backlogReason) + '</p>' : '') +
+        (f.bucket === 'covered' ? '<p style="font-size: 14px; color: var(--fg-2)"><span style="font-weight: 600">Já coberto por:</span> ' + prLinks(f) + '. Não vira issue nova; volta para esta fase se o PR for fechado sem merge.</p>' : '') +
       '</div>' +
       '<div class="grid-auto stg">' +
         '<div class="card pad" style="display: flex; flex-direction: column; gap: 20px">' +
@@ -968,7 +992,7 @@ __DATA__
       ? '<label class="sr" for="fc">Critério</label><select class="sel" id="fc" data-k="fc"><option value="all">Todos</option>' + withF.map(function (c) { return '<option value="' + esc(c.num) + '"' + (S.fc === c.num ? ' selected' : '') + '>' + esc(c.num + ' ' + c.name) + '</option>'; }).join('') + '</select>'
       : '<div class="seg-wrap">' + [seg('fc', 'all', 'Todos')].concat(withF.map(function (c) { return seg('fc', c.num, c.num); })).join('') + '</div>';
     var active = !!S.q.trim() || S.fb !== 'all' || S.fc !== 'all' || S.fi !== 'all';
-    return grp('Grupo', '<div class="seg-wrap">' + seg('fb', 'all', 'Todos') + seg('fb', 'now', 'Nesta fase') + seg('fb', 'backlog', 'Backlog') + '</div>') +
+    return grp('Grupo', '<div class="seg-wrap">' + seg('fb', 'all', 'Todos') + seg('fb', 'now', 'Nesta fase') + seg('fb', 'backlog', 'Backlog') + (nCov ? seg('fb', 'covered', 'Já coberto') : '') + '</div>') +
       (withF.length > 6 ? '<div style="display: flex; align-items: center; gap: 8px"><span aria-hidden="true" style="font-size: 13px; color: var(--fg-3)">Critério</span>' + critCtl + '</div>' : grp('Critério', critCtl)) +
       grp('Impacto', '<div class="seg-wrap">' + [seg('fi', 'all', 'Todos')].concat(IMP.filter(function (k) { return F.some(function (f) { return f.impact === k; }); }).map(function (k) { return seg('fi', k, L.impact[k]); })).join('') + '</div>') +
       (active ? '<button class="btn-ghost fade-in" type="button" data-clear="1" data-k="clear">Limpar</button>' : '');

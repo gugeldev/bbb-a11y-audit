@@ -83,6 +83,8 @@ export interface StateOptions {
   enter?: () => Promise<unknown>;
   /** Restores the page for the next state. When it throws, Escape is pressed instead. */
   leave?: () => Promise<unknown>;
+  /** Set to false to skip the per-state keyboard check (`AuditRecorder.stateCheck`) for this state. */
+  keyboard?: boolean;
 }
 
 interface AxeNodeSummary {
@@ -116,10 +118,48 @@ interface StateRecord {
   violations?: AxeRuleSummary[];
   incomplete?: AxeRuleSummary[];
   /** Rules that ran and passed in this state: evidence for criteria that pass. */
-  passes?: Array<{ id: string; help: string; tags: string[]; nodeCount: number }>;
+  passes?: Array<{
+    id: string;
+    help: string;
+    tags: string[];
+    nodeCount: number;
+  }>;
   elements?: Record<string, Box>;
   /** Accessibility tree (roles, names, states) computed by Chromium, as a YAML file under aria/. */
   aria?: string;
+  /** Result of the per-state keyboard check (what the keyboard reaches inside the open dialog or menu). */
+  keyboard?: unknown;
+  /** Results of the extra per-state checks (`AuditRecorder.stateExtras`), by key (e.g. `spoken`). */
+  extras?: Record<string, unknown>;
+  /** Where keyboard focus was right before the state opened and right after it closed (2.4.3). */
+  focusAround?: { before: FocusedElement; afterLeave?: FocusedElement };
+}
+
+interface FocusedElement {
+  /** true when nothing has focus (document.body): focus was lost. */
+  lost: boolean;
+  tag?: string;
+  role?: string;
+  name?: string;
+  dataTest?: string;
+}
+
+/** Describes the focused element (following open shadow roots). Never throws. */
+async function focusedElement(page: PlaywrightPage): Promise<FocusedElement> {
+  return page
+    .evaluate(() => {
+      let el = document.activeElement as HTMLElement | null;
+      while (el?.shadowRoot?.activeElement) el = el.shadowRoot.activeElement as HTMLElement;
+      if (!el || el === document.body || el === document.documentElement) return { lost: true };
+      return {
+        lost: false,
+        tag: el.tagName.toLowerCase(),
+        role: el.getAttribute('role') || undefined,
+        name: (el.getAttribute('aria-label') || el.innerText || el.getAttribute('title') || '').trim().slice(0, 60),
+        dataTest: el.getAttribute('data-test') || el.getAttribute('data-testid') || undefined,
+      };
+    })
+    .catch(() => ({ lost: true, name: 'unavailable' }));
 }
 
 interface Announcement {
@@ -162,7 +202,12 @@ async function boxesOf(page: PlaywrightPage, targets: string[]): Promise<(Box | 
           if (!el) return null;
           const r = el.getBoundingClientRect();
           if (r.width === 0 && r.height === 0) return null;
-          return { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+          return {
+            x: Math.round(r.left),
+            y: Math.round(r.top),
+            w: Math.round(r.width),
+            h: Math.round(r.height),
+          };
         } catch {
           return null;
         }
@@ -208,7 +253,12 @@ async function markableElements(page: PlaywrightPage): Promise<Record<string, Bo
         const tooSmall = r.width < 2 || r.height < 2;
         const offScreen = r.bottom < 0 || r.right < 0 || r.top > window.innerHeight || r.left > window.innerWidth;
         if (tooSmall || offScreen) return;
-        boxes[key] = { x: Math.round(r.left), y: Math.round(r.top), w: Math.round(r.width), h: Math.round(r.height) };
+        boxes[key] = {
+          x: Math.round(r.left),
+          y: Math.round(r.top),
+          w: Math.round(r.width),
+          h: Math.round(r.height),
+        };
       });
     return boxes;
   }, MAX_MARKED_ELEMENTS);
@@ -239,6 +289,23 @@ export class AuditRecorder {
 
   private readonly shotsDir: string;
 
+  /**
+   * Optional check run on every state after axe and the screenshot, before `leave` (the spec sets it
+   * to the per-state keyboard walk). Kept as a hook so this module does not import the checks.
+   */
+  stateCheck?: {
+    topics: string[];
+    /** Runs before the state's `enter` (e.g. to remember what was already on the page). */
+    prepare?: (page: PlaywrightPage) => Promise<unknown>;
+    run: (page: PlaywrightPage) => Promise<unknown>;
+  };
+
+  /**
+   * More checks run on every audited state, after `stateCheck` and before `leave`; each result is
+   * stored under `states[].extras[key]`. Skipped when the topic does not overlap `topics`.
+   */
+  stateExtras: Array<{ key: string; topics: string[]; run: (page: PlaywrightPage) => Promise<unknown> }> = [];
+
   constructor(
     private readonly scenario: ScenarioInfo,
     private readonly outDir: string,
@@ -257,6 +324,9 @@ export class AuditRecorder {
   async state(page: PlaywrightPage, options: StateOptions): Promise<boolean> {
     const { id, name, description, actor = this.scenario.actors[0], enter, leave } = options;
     const record: StateRecord = { id, name, description, actor, ok: false };
+    const focusBefore = await focusedElement(page);
+    const runStateCheck = !!this.stateCheck && options.keyboard !== false && wants(...this.stateCheck.topics);
+    if (runStateCheck && this.stateCheck?.prepare) await this.stateCheck.prepare(page).catch(() => undefined);
     try {
       if (enter) await enter();
       await settle(page);
@@ -265,6 +335,24 @@ export class AuditRecorder {
       record.error = errorMessage(err, { lines: 3, max: 500 });
     }
     Object.assign(record, await this.capture(page, `${this.scenario.id}--${id}`));
+    if (record.ok && runStateCheck && this.stateCheck) {
+      try {
+        record.keyboard = await this.stateCheck.run(page);
+      } catch (err) {
+        record.keyboard = { error: errorMessage(err, { max: 300 }) };
+      }
+    }
+    if (record.ok) {
+      for (const extra of this.stateExtras) {
+        if (!wants(...extra.topics)) continue;
+        record.extras = record.extras || {};
+        try {
+          record.extras[extra.key] = await extra.run(page);
+        } catch (err) {
+          record.extras[extra.key] = { error: errorMessage(err, { max: 300 }) };
+        }
+      }
+    }
     this.states.push(record);
     try {
       if (leave) await leave();
@@ -272,6 +360,13 @@ export class AuditRecorder {
       await pressEscape(page);
     }
     if (!record.ok) await pressEscape(page);
+    // Where focus lands once the state is closed: on the control that opened it (or a sensible
+    // next one) passes 2.4.3; `lost: true` (focus on the page body) is a candidate.
+    record.focusAround = { before: focusBefore };
+    if (record.ok && leave) {
+      await settle(page);
+      record.focusAround.afterLeave = await focusedElement(page);
+    }
     return record.ok;
   }
 
@@ -282,7 +377,11 @@ export class AuditRecorder {
   private async capture(page: PlaywrightPage, file: string): Promise<Partial<StateRecord>> {
     const captured: Partial<StateRecord> = {};
     try {
-      await page.screenshot({ path: join(this.shotsDir, `${file}.jpg`), type: 'jpeg', quality: SCREENSHOT_QUALITY });
+      await page.screenshot({
+        path: join(this.shotsDir, `${file}.jpg`),
+        type: 'jpeg',
+        quality: SCREENSHOT_QUALITY,
+      });
       captured.shot = `shots/${file}.jpg`;
       captured.viewport = page.viewportSize() || undefined;
       captured.url = page.url().replace(/sessionToken=[^&]+/, 'sessionToken=…');
@@ -302,7 +401,9 @@ export class AuditRecorder {
   /** Runs a check; with a topic set, checks whose `topics` do not overlap it are recorded as skipped. */
   async check(id: string, run: () => Promise<unknown>, topics: string[] = []) {
     if (topics.length && !wants(...topics)) {
-      this.checks[id] = { skipped: `fora do tópico (${GUIDELINES.join(', ')})` };
+      this.checks[id] = {
+        skipped: `fora do tópico (${GUIDELINES.join(', ')})`,
+      };
       return;
     }
     try {
@@ -315,7 +416,14 @@ export class AuditRecorder {
   /** Pulls the live-region log recorded on `page` since the last call, attributed to `actor`. */
   async collectAnnouncements(page: PlaywrightPage, actor: string) {
     await waitForAlertQueue(page);
-    const base = { t: Date.now(), actor, politeness: 'none', text: '', region: '', regionCreatedWithMessage: false };
+    const base = {
+      t: Date.now(),
+      actor,
+      politeness: 'none',
+      text: '',
+      region: '',
+      regionCreatedWithMessage: false,
+    };
     const read = await page
       .evaluate(() => {
         const pageWindow = window as unknown as { a11yAuditLog?: unknown[] };
@@ -324,7 +432,11 @@ export class AuditRecorder {
         pageWindow.a11yAuditLog = [];
         return { installed: true, items };
       })
-      .catch((err) => ({ installed: false, items: [] as unknown[], error: String(err).slice(0, 200) }));
+      .catch((err) => ({
+        installed: false,
+        items: [] as unknown[],
+        error: String(err).slice(0, 200),
+      }));
 
     if (!read.installed) {
       // Never report this as silence: the recorder was missing or the page could not be read.

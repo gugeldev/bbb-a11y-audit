@@ -36,6 +36,8 @@ There are no priority levels. A topic is fixed completely in its phase, so every
 
 `build-report.mjs` applies that default. Override it per finding with `"backlog": false` (it is large but the team will do it now) or `"backlog": true` plus `"backlogReason"`. Impact and effort stay on every finding as information and set the order inside each group (most serious first).
 
+A finding that an open pull request already fixes goes to a third group, **already covered**: add `"coveredBy": [{ "ref": "#26622", "url": "https://github.com/bigbluebutton/bigbluebutton/pull/26622" }]`. It stays a finding (the criterion still fails until the PR is merged) but does not become a new issue, and the report links the PR. Before turning findings into issues, check the open PRs on the issues already reported and mark what they fix; if such a PR is closed without merging, remove `coveredBy` so the finding returns to this phase.
+
 ## Confidence
 
 - `confirmed`: seen at runtime (axe, a custom check) or unambiguous in code.

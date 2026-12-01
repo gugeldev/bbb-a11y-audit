@@ -1,11 +1,12 @@
 import { devices, Page as PlaywrightPage, TestInfo } from '@playwright/test';
 
+import { joinMutedMicrophone } from '../audio/util';
 import { ELEMENT_WAIT_EXTRA_LONG_TIME, ELEMENT_WAIT_LONGER_TIME, ELEMENT_WAIT_TIME } from '../core/constants';
 import { elements as e } from '../core/elements';
 import { ClientSettingsOverrides, Page } from '../core/page';
+import { parameters } from '../core/parameters';
 import { test } from '../core/setup/fixtures';
 import { answerPollOption, openPoll, startPoll } from '../polling/util';
-import { PRE_FLIGHT_CREATE_PARAMETER, PRE_FLIGHT_INIT_OPTIONS, refuseDevices } from '../pre-flight/util';
 import { EXTERNAL_VIDEO_URL, routeExternalVideo } from '../presentation/util';
 import { routeServerConnection, SHOW_RECONNECTING_TOAST } from '../reconnection/util';
 import { startScreenshare } from '../screenshare/util';
@@ -20,13 +21,17 @@ import {
   checkMenuSelection,
   checkReflow,
   checkStateChange,
+  checkSpoken,
+  checkStateKeyboard,
   checkTextSpacing,
+  markStateBaseline,
 } from './wcagAuditChecks';
 import {
   auditOutDir,
   AuditRecorder,
   errorMessage,
   pressEscape,
+  settle,
   ScenarioInfo,
   StateOptions,
   wants,
@@ -43,6 +48,8 @@ import {
  */
 
 const SCENARIO_TIMEOUT = 15 * 60 * 1000;
+// Small laptop or browser zoom: short enough for long lists and dialogs to scroll.
+const SMALL_WINDOW = { width: 1024, height: 560 };
 const ANNOUNCEMENT_WAIT_MS = 2000;
 const BREAKOUT_IDLE_MS = 30000;
 const ROOM_LOAD_TIMEOUT = 3 * ELEMENT_WAIT_EXTRA_LONG_TIME;
@@ -55,10 +62,23 @@ const RECORDED_MEETING = 'record=true';
 // Moderators can only ask an attendee to share the camera in meetings created with this.
 const CAMERA_REQUESTS_ALLOWED = 'allowModsToRequestCameraShare=true';
 // Off by default in 4.1, but deployments turn it on: audit it too.
-const CHAT_EMOJI_PICKER_ON: ClientSettingsOverrides = { public: { chat: { emojiPicker: { enable: true } } } };
+// Also turns on audio captions (off by default) so its panel can be audited.
+const CHAT_EMOJI_PICKER_ON: ClientSettingsOverrides = {
+  public: {
+    chat: { emojiPicker: { enable: true } },
+    app: { audioCaptions: { enabled: true } },
+  },
+};
+// The moderator's "unmute" on an attendee row only exists in meetings that allow it; with consent the
+// attendee gets a dialog to accept or refuse.
+const UNMUTE_REQUESTS_ALLOWED = 'allowModsToUnmuteUsers=true&requireUserConsentBeforeUnmuting=true';
 const LIVE_REGION = '[aria-live]:not([aria-live="off"]),[role="status"],[role="alert"],[role="log"]';
 
 type Steps = Pick<StateOptions, 'enter' | 'leave'>;
+
+// The same spec runs against 4.0 and 4.1 suites: selectors that exist in only one of them are read
+// through this view and the states that need them are skipped (with a note) when they are missing.
+const optional = e as unknown as Record<string, string | undefined>;
 
 // State ids of tabs that existing findings already point at, keyed by the tab's (English) label.
 // Any other tab gets an id built from its label, so a tab added later is audited too.
@@ -119,7 +139,11 @@ async function auditTabs(rec: AuditRecorder, user: Page, options: TabsOptions) {
       enter: () => tabNamed(tab.label).click(),
     });
     if (opened && nested) {
-      await auditTabs(rec, user, { idPrefix: id, namePrefix: name, skip: [...skip, ...tabs.map((t) => t.label)] });
+      await auditTabs(rec, user, {
+        idPrefix: id,
+        namePrefix: name,
+        skip: [...skip, ...tabs.map((t) => t.label)],
+      });
     }
   }
   if (initiallySelected)
@@ -147,6 +171,14 @@ const togglesWith = (user: Page, trigger: string): Steps => ({
 async function auditScenario(testInfo: TestInfo, scenario: ScenarioInfo, body: (rec: AuditRecorder) => Promise<void>) {
   test.setTimeout(SCENARIO_TIMEOUT);
   const rec = new AuditRecorder(scenario, auditOutDir(testInfo.outputPath('a11y-audit')));
+  // Every dialog, menu or popover a state opens is walked with the keyboard (2.1.1, 2.1.2, 2.4.3).
+  rec.stateCheck = {
+    topics: ['2.1', '2.4'],
+    prepare: markStateBaseline,
+    run: (page) => checkStateKeyboard(page),
+  };
+  // What a screen reader says in every state: order, repeated names, hidden text, broken references.
+  rec.stateExtras.push({ key: 'spoken', topics: ['1.3', '2.4', '2.5', '4.1'], run: (page) => checkSpoken(page) });
   try {
     await body(rec);
   } catch (err) {
@@ -228,9 +260,15 @@ async function noteAuditedServer(rec: AuditRecorder, mod: Page) {
   const clientVersion = await mod.page.evaluate(() => {
     // @ts-ignore - injected on window by the client at runtime
     const app = window.meetingClientSettings?.public?.app || {};
-    return { bbbServerVersion: app.bbbServerVersion || null, html5ClientBuild: app.html5ClientBuild || null };
+    return {
+      bbbServerVersion: app.bbbServerVersion || null,
+      html5ClientBuild: app.html5ClientBuild || null,
+    };
   });
-  rec.note('server', { url: (process.env.BBB_URL || '').replace(/\/bigbluebutton\/?$/, ''), ...clientVersion });
+  rec.note('server', {
+    url: (process.env.BBB_URL || '').replace(/\/bigbluebutton\/?$/, ''),
+    ...clientVersion,
+  });
 }
 
 async function auditJoiningAudio(rec: AuditRecorder, mod: Page) {
@@ -336,7 +374,10 @@ async function auditPeopleAndChat(rec: AuditRecorder, mod: Page) {
     description: 'Modal de bloqueio de recursos dos participantes, aba inicial.',
     enter: () => openLockViewers(mod),
   });
-  await auditTabs(rec, mod, { idPrefix: 'lock-viewers', namePrefix: 'Permissões' });
+  await auditTabs(rec, mod, {
+    idPrefix: 'lock-viewers',
+    namePrefix: 'Permissões',
+  });
   await pressEscape(page);
   await rec.state(page, {
     id: 'public-chat',
@@ -437,7 +478,11 @@ async function auditSettingsAndTools(rec: AuditRecorder, mod: Page) {
   });
   // Inside an open modal: focus must stay in the dialog (and not escape to the page behind it).
   await rec.check('keyboard-settings-modal', () => checkKeyboard(page, 40), ['2.1', '2.4']);
-  await auditTabs(rec, mod, { idPrefix: 'settings', namePrefix: 'Configurações', nested: true });
+  await auditTabs(rec, mod, {
+    idPrefix: 'settings',
+    namePrefix: 'Configurações',
+    nested: true,
+  });
   await pressEscape(page);
   await rec.state(page, {
     id: 'poll-create',
@@ -477,23 +522,70 @@ async function auditSettingsAndTools(rec: AuditRecorder, mod: Page) {
     ...opensWith(mod, e.notesOptions),
   });
   if (await mod.checkElement(e.sharedNotesBackground)) await mod.waitAndClick(e.sharedNotesSidebarButton);
+  // Both view modes: the grid and the list render each app differently (order of the pin button).
   await rec.state(page, {
     id: 'apps-gallery',
-    name: 'Galeria de apps',
-    description: 'Painel com os apps disponíveis para a reunião.',
+    name: 'Galeria de apps (grade)',
+    description: 'Painel com os apps disponíveis para a reunião, na visão em grade.',
     enter: async () => {
       await mod.waitAndClick(e.appsGallerySidebarButton);
       await mod.hasElement(e.appsGalleryTitle, 'should open the apps gallery');
+      // Grid view is disabled while the panel is narrow (the default width): widen it with the
+      // resize handle first, or the grid (and its pin-before-name order) is never audited.
+      const grid = mod.page.locator('[data-test="appsGalleryGridView"]');
+      if ((await grid.getAttribute('aria-disabled').catch(() => null)) === 'true') {
+        const handle = mod.page.locator('[data-test="sidebarContentMain"] div[style*="ew-resize"]').first();
+        const hb = await handle.boundingBox().catch(() => null);
+        if (hb) {
+          await mod.page.mouse.move(hb.x + hb.width / 2, hb.y + hb.height / 2);
+          await mod.page.mouse.down();
+          await mod.page.mouse.move(hb.x + 250, hb.y + hb.height / 2, { steps: 10 });
+          await mod.page.mouse.up();
+          await settle(mod.page);
+        }
+        if ((await grid.getAttribute('aria-disabled').catch(() => null)) === 'true')
+          throw new Error('grid view stays disabled even after widening the panel');
+      }
+      if ((await grid.getAttribute('aria-pressed')) !== 'true') await grid.click();
     },
-    leave: () => mod.waitAndClick(e.appsGallerySidebarButton),
+  });
+  await rec.state(page, {
+    id: 'apps-gallery-list',
+    name: 'Galeria de apps (lista)',
+    description: 'A mesma galeria na visão em lista.',
+    enter: async () => {
+      const list = mod.page.locator('[data-test="appsGalleryListView"]');
+      if (!(await list.count())) throw new Error('no list view toggle (mobile layout)');
+      await list.click();
+    },
+    leave: async () => {
+      const grid = mod.page.locator('[data-test="appsGalleryGridView"]');
+      if (await grid.count()) await grid.click();
+      await mod.waitAndClick(e.appsGallerySidebarButton);
+    },
+  });
+  // Only present when the server enables audio captions or transcription; otherwise not audited.
+  await rec.state(page, {
+    id: 'audio-captions',
+    name: 'Legendas e transcrição',
+    description: 'Painel de legendas de áudio (transcrição automática).',
+    enter: async () => {
+      if (!(await mod.checkElement(e.audioCaptionsSidebarButton)))
+        throw new Error('not available on this server: no audio captions button (captions or transcription off)');
+      await mod.waitAndClick(e.audioCaptionsSidebarButton);
+      await mod.hasElement(e.audioCaptionsPanel, 'should open the audio captions panel');
+    },
+    leave: () => mod.waitAndClick(e.audioCaptionsSidebarButton),
   });
   await rec.state(page, {
     id: 'layout-view',
     name: 'Escolha de layout',
     description: 'Painel de visualização do layout da reunião (só para moderadores).',
     enter: async () => {
-      await mod.waitAndClick(e.layoutViewButton);
-      await mod.hasElement(e.layoutViewPanel, 'should open the layout view panel');
+      if (!optional.layoutViewButton || !optional.layoutViewPanel)
+        throw new Error('not in this client version: no layout view panel (4.0 picks the layout in Settings)');
+      await mod.waitAndClick(optional.layoutViewButton);
+      await mod.hasElement(optional.layoutViewPanel, 'should open the layout view panel');
     },
     leave: () => pressEscape(page),
   });
@@ -568,6 +660,12 @@ async function auditMediaAndSharing(rec: AuditRecorder, mod: Page) {
     enter: () => mod.hasElement(e.wbToolbar, 'should display the whiteboard toolbar'),
   });
   await rec.state(page, {
+    id: 'whiteboard-shapes',
+    name: 'Formas do quadro branco',
+    description: 'Painel de mais ferramentas (formas) aberto a partir da barra do quadro branco.',
+    ...opensWith(mod, e.wbShapesButton),
+  });
+  await rec.state(page, {
     id: 'whiteboard-menu',
     name: 'Menu do quadro branco',
     description: 'Menu principal do quadro branco.',
@@ -582,7 +680,10 @@ async function auditMediaAndSharing(rec: AuditRecorder, mod: Page) {
       await mod.hasElement(e.startSharingWebcam, 'should display the webcam preview');
     },
   });
-  await auditTabs(rec, mod, { idPrefix: 'webcam-preview', namePrefix: 'Prévia da webcam' });
+  await auditTabs(rec, mod, {
+    idPrefix: 'webcam-preview',
+    namePrefix: 'Prévia da webcam',
+  });
   await rec.state(page, {
     id: 'webcam-on',
     name: 'Webcam compartilhada',
@@ -662,7 +763,10 @@ async function auditMeetingMenus(rec: AuditRecorder, mod: Page) {
     description: 'Modal de status da conexão, aba inicial.',
     enter: () => mod.waitAndClick(e.connectionStatusBtn),
   });
-  await auditTabs(rec, mod, { idPrefix: 'connection-status', namePrefix: 'Status da conexão' });
+  await auditTabs(rec, mod, {
+    idPrefix: 'connection-status',
+    namePrefix: 'Status da conexão',
+  });
   await pressEscape(page);
   await rec.state(page, {
     id: 'options-menu',
@@ -681,6 +785,8 @@ async function auditMeetingMenus(rec: AuditRecorder, mod: Page) {
     name: 'Confirmar encerramento',
     description: 'Modal de confirmação para encerrar a reunião para todos.',
     enter: () => mod.waitAndClick(e.endMeetingButton),
+    // Cancel with Escape so `focusAround.afterLeave` shows where focus goes; meeting-ended reopens it.
+    leave: () => pressEscape(page),
   });
 }
 
@@ -691,6 +797,10 @@ async function auditMeetingEnded(rec: AuditRecorder, mod: Page) {
     name: 'Reunião encerrada',
     description: 'Tela mostrada depois que o moderador encerra a reunião para todos.',
     enter: async () => {
+      if (!(await mod.checkElement(e.confirmEndMeetingButton))) {
+        await mod.waitAndClick(e.leaveMeetingDropdown);
+        await mod.waitAndClick(e.endMeetingButton);
+      }
       await mod.waitAndClick(e.confirmEndMeetingButton);
       await mod.hasElement(e.meetingEndedModal, 'should display the meeting ended screen', ELEMENT_WAIT_LONGER_TIME);
     },
@@ -704,7 +814,9 @@ async function auditMeetingEnded(rec: AuditRecorder, mod: Page) {
 /** Opens the options menu of the attendee's row in the moderator's user list. */
 async function openAttendeeMenu(mod: Page) {
   await openUserList(mod);
-  await mod.waitAndClick(e.otherUserMoreOptionsButton);
+  // 4.0: the row of another user opens its menu through moreOptionsUserItemButton.
+  // userListItem excludes the current user's row (userListItemCurrent).
+  await mod.page.locator(`${e.userListItem} ${e.moreOptionsUserItemButton}`).first().click();
 }
 
 async function auditModeratingAttendee(rec: AuditRecorder, mod: Page, att: Page) {
@@ -722,16 +834,68 @@ async function auditModeratingAttendee(rec: AuditRecorder, mod: Page, att: Page)
     description: 'Pedido do moderador para o participante compartilhar a câmera.',
     actor: 'attendee',
     enter: async () => {
+      if (!optional.requestUserCamera || !optional.confirmShareCamera)
+        throw new Error('not in this client version: moderators cannot ask for a camera (4.1 feature)');
       await openAttendeeMenu(mod);
       // Every row renders its own copy of the menu; only the open one is visible.
-      await mod.page.locator(`${e.requestUserCamera}:visible`).first().click();
+      await mod.page.locator(`${optional.requestUserCamera}:visible`).first().click();
       await att.hasElement(
-        e.confirmShareCamera,
+        optional.confirmShareCamera,
         'should ask the attendee to share the camera',
         ELEMENT_WAIT_LONGER_TIME,
       );
     },
-    leave: () => att.waitAndClick(e.denyShareCamera),
+    leave: () => att.waitAndClick(optional.denyShareCamera || 'button[data-test="denyShareCamera"]'),
+  });
+}
+
+/** Screens the moderator tour only saw from the moderator's side: shared notes and a running timer. */
+async function auditAttendeeViews(rec: AuditRecorder, mod: Page, att: Page) {
+  await rec.state(att.page, {
+    id: 'attendee-shared-notes',
+    name: 'Notas compartilhadas (participante)',
+    description: 'Editor de notas compartilhadas aberto por um participante.',
+    actor: 'attendee',
+    enter: async () => {
+      await att.waitAndClick(e.sharedNotesSidebarButton);
+      await att.hasElement(e.sharedNotesBackground, 'attendee should see shared notes');
+    },
+    leave: () => att.waitAndClick(e.sharedNotesSidebarButton),
+  });
+  await rec.state(att.page, {
+    id: 'attendee-timer',
+    name: 'Timer em andamento (participante)',
+    description: 'Tela do participante com o timer do moderador ligado.',
+    actor: 'attendee',
+    enter: async () => {
+      // Opening the panel switches the timer on (5 minutes); start it so the attendee sees it running.
+      await mod.waitAndClick(e.timerStopwatchFeature);
+      await mod.waitAndClick(e.startStopTimer);
+      await att.hasElement(e.timerIndicator, 'attendee should see the timer', ELEMENT_WAIT_LONGER_TIME);
+    },
+    leave: () => mod.waitAndClick(e.deactivateTimer),
+  });
+}
+
+/** The moderator asks a muted attendee to open the microphone: the consent dialog on the attendee's side. */
+async function auditUnmuteRequest(rec: AuditRecorder, mod: Page, att: Page) {
+  await rec.state(att.page, {
+    id: 'attendee-unmute-request',
+    name: 'Pedido para abrir o microfone (participante)',
+    description: 'Modal que pergunta ao participante se aceita abrir o microfone a pedido do moderador.',
+    actor: 'attendee',
+    enter: async () => {
+      await joinMutedMicrophone(att);
+      await openUserList(mod);
+      await mod.page.locator(e.userListItem, { hasText: att.username }).locator(e.unmuteUser).click();
+      await att.hasText(
+        e.simpleModal,
+        e.unmuteConsentTitle,
+        'should ask the attendee to unmute',
+        ELEMENT_WAIT_LONGER_TIME,
+      );
+    },
+    leave: () => att.waitAndClick(e.denyUnmuteButton),
   });
 }
 
@@ -771,8 +935,7 @@ async function auditAttendeeRemoved(rec: AuditRecorder, mod: Page, att: Page) {
     description: 'Modal de confirmação para remover um participante da sala.',
     actor: 'moderator',
     enter: async () => {
-      await openUserList(mod);
-      await mod.page.locator(e.otherUserMoreOptionsButton).first().click();
+      await openAttendeeMenu(mod);
       // Every row renders its own copy of the menu; only the open one is visible.
       await mod.page.locator(`${e.removeUser}:visible`).first().click();
       await mod.hasElement(e.removeUserConfirmationBtn, 'should ask to confirm the removal');
@@ -840,7 +1003,10 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
     await auditScenario(testInfo, scenario, async (rec) => {
       await installAnnouncementRecorder(context);
       const users = new MultiUsers(browser, context);
-      await users.initModPage(page, { testInfo, createParameter: CAMERA_REQUESTS_ALLOWED });
+      await users.initModPage(page, {
+        testInfo,
+        createParameter: `${CAMERA_REQUESTS_ALLOWED}&${UNMUTE_REQUESTS_ALLOWED}`,
+      });
       const mod = users.modPage;
       await openPublicChat(mod);
       await clearAnnouncements(mod.page);
@@ -951,6 +1117,8 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
         rec.note('privateChatError', String(err).slice(0, 300));
       }
 
+      await auditAttendeeViews(rec, mod, att);
+      await auditUnmuteRequest(rec, mod, att);
       await auditModeratingAttendee(rec, mod, att);
       await auditPresenterRequest(rec, mod, att);
       await auditAttendeeRemoved(rec, mod, att);
@@ -1037,11 +1205,17 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
           .first()
           .textContent({ timeout: 2000 })
           .catch(() => null);
-      const before = { room: await timeRemaining(room), moderator: await timeRemaining(mod.page) };
+      const before = {
+        room: await timeRemaining(room),
+        moderator: await timeRemaining(mod.page),
+      };
       await room.waitForTimeout(BREAKOUT_IDLE_MS);
       rec.note('countdownText', {
         before,
-        after: { room: await timeRemaining(room), moderator: await timeRemaining(mod.page) },
+        after: {
+          room: await timeRemaining(room),
+          moderator: await timeRemaining(mod.page),
+        },
       });
       // Which live region (if any) contains the countdown: no region means it is never announced.
       const liveRegionAroundCountdown = (tab: PlaywrightPage) =>
@@ -1077,7 +1251,10 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
     await auditScenario(testInfo, scenario, async (rec) => {
       await installAnnouncementRecorder(context);
       const users = new MultiUsers(browser, context);
-      await users.initModPage(page, { testInfo, createParameter: 'guestPolicy=ASK_MODERATOR' });
+      await users.initModPage(page, {
+        testInfo,
+        createParameter: 'guestPolicy=ASK_MODERATOR',
+      });
       const mod = users.modPage;
       await clearAnnouncements(mod.page);
       await users.initUserPage2(context, {
@@ -1153,10 +1330,27 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
         'Tela da 4.1 que aparece antes de entrar na sala (ligada por sessão com o pre-flight): dados da sessão, áudio, câmera e configurações. Também a tela de permissão quando o navegador recusa o microfone, e a sala de espera e a recusa de um participante que precisa de aprovação.',
       actors: ['attendee', 'moderator'],
     };
+    // The pre-flight screen and its helpers only exist from 4.1 on.
+    let preFlight: {
+      PRE_FLIGHT_CREATE_PARAMETER: string;
+      PRE_FLIGHT_INIT_OPTIONS: object;
+      refuseDevices: (arg: { audio: boolean; video: boolean }) => void;
+    } | null = null;
+    try {
+      // @ts-ignore: missing in 4.0 suites, handled below
+      preFlight = await import('../pre-flight/util');
+    } catch {
+      preFlight = null;
+    }
+    test.skip(!preFlight || !optional.preFlight, 'this client has no pre-flight screen (4.1 feature)');
+    const { PRE_FLIGHT_CREATE_PARAMETER, PRE_FLIGHT_INIT_OPTIONS, refuseDevices } = preFlight!;
     await auditScenario(testInfo, scenario, async (rec) => {
       await installAnnouncementRecorder(context);
       const users = new MultiUsers(browser, context);
-      await users.initModPage(page, { testInfo, createParameter: PRE_FLIGHT_CREATE_PARAMETER });
+      await users.initModPage(page, {
+        testInfo,
+        createParameter: PRE_FLIGHT_CREATE_PARAMETER,
+      });
       const mod = users.modPage;
 
       /** Opens a new tab that joins as an attendee and stops on the pre-flight screen. */
@@ -1164,8 +1358,16 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
         const tab = await context.newPage();
         if (prepare) await prepare(tab);
         const user = new Page(browser, tab, testInfo);
-        await user.init(false, { fullName, meetingId: mod.meetingId, ...PRE_FLIGHT_INIT_OPTIONS });
-        await user.hasElement(e.preFlight, 'should display the pre-flight screen', ELEMENT_WAIT_EXTRA_LONG_TIME);
+        await user.init(false, {
+          fullName,
+          meetingId: mod.meetingId,
+          ...PRE_FLIGHT_INIT_OPTIONS,
+        });
+        await user.hasElement(
+          optional.preFlight!,
+          'should display the pre-flight screen',
+          ELEMENT_WAIT_EXTRA_LONG_TIME,
+        );
         return user;
       };
 
@@ -1180,17 +1382,21 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
         id: 'pre-flight-settings',
         name: 'Configurações antes de entrar',
         description: 'Modal de configurações (idioma, tamanho da fonte, tema) aberto na tela de entrada.',
-        ...opensWith(att, e.preFlightSettingsButton),
+        ...opensWith(att, optional.preFlightSettingsButton!),
       });
       await rec.state(att.page, {
         id: 'pre-flight-camera-on',
         name: 'Câmera ligada antes de entrar',
         description: 'Tela de entrada com a câmera ligada, a prévia e os seletores de câmera e qualidade.',
         enter: async () => {
-          await att.waitAndClick(e.preFlightCameraToggle);
-          await att.hasElement(e.preFlightCameraDevice, 'should show the camera selector', ELEMENT_WAIT_LONGER_TIME);
+          await att.waitAndClick(optional.preFlightCameraToggle!);
+          await att.hasElement(
+            optional.preFlightCameraDevice!,
+            'should show the camera selector',
+            ELEMENT_WAIT_LONGER_TIME,
+          );
         },
-        leave: () => att.waitAndClick(e.preFlightCameraToggle),
+        leave: () => att.waitAndClick(optional.preFlightCameraToggle!),
       });
       await att.page.close();
 
@@ -1203,7 +1409,7 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
         description: 'Tela de entrada quando o navegador recusa o acesso ao microfone.',
         enter: () =>
           refused.hasElement(
-            e.preFlightDevicePermission,
+            optional.preFlightDevicePermission!,
             'should explain the refused device',
             ELEMENT_WAIT_LONGER_TIME,
           ),
@@ -1227,7 +1433,7 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
         enter: async () => {
           await mod.waitAndClick(e.authenticatedWaitingUsers);
           await mod.waitAndClick(e.denyAllAuthenticatedWaiting);
-          await waiting.hasElement(e.preFlightGuestDenied, 'should show the denial', ELEMENT_WAIT_LONGER_TIME);
+          await waiting.hasElement(optional.preFlightGuestDenied!, 'should show the denial', ELEMENT_WAIT_LONGER_TIME);
         },
       });
       await waiting.page.waitForTimeout(ANNOUNCEMENT_WAIT_MS);
@@ -1247,7 +1453,10 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
     await auditScenario(testInfo, scenario, async (rec) => {
       const connection = await routeServerConnection(page);
       const mod = new Page(browser, page, testInfo);
-      await mod.init(true, { testInfo, clientSettingsOverrides: SHOW_RECONNECTING_TOAST });
+      await mod.init(true, {
+        testInfo,
+        clientSettingsOverrides: SHOW_RECONNECTING_TOAST,
+      });
       await ensureAnnouncementRecorder(page);
       await openPublicChat(mod);
       await clearAnnouncements(page);
@@ -1267,6 +1476,27 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
     });
   });
 
+  test('error screen: expired session link', async ({ page }, testInfo) => {
+    const scenario: ScenarioInfo = {
+      id: 'error-screen',
+      name: 'Tela de erro',
+      description: 'Link de sessão expirado ou inválido: a tela de erro que a pessoa vê no lugar da sala.',
+      actors: ['variant'],
+    };
+    await auditScenario(testInfo, scenario, async (rec) => {
+      await rec.state(page, {
+        id: 'expired-session',
+        name: 'Sessão expirada',
+        description: 'Tela de erro para um link de sessão que não vale mais.',
+        enter: async () => {
+          // A token bbb-web has never heard of fails exactly like an expired one.
+          await page.goto(new URL('../html5client/?sessionToken=expiredsessiontoken0', parameters.server).toString());
+          await page.locator(e.errorScreenMessage).waitFor({ timeout: 60_000 });
+        },
+      });
+    });
+  });
+
   test('variant: Brazilian Portuguese locale', async ({ browser, page }, testInfo) => {
     skipUnlessTopic('1.4', '3.1', '2.5');
     const scenario: ScenarioInfo = {
@@ -1278,7 +1508,10 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
     };
     await auditScenario(testInfo, scenario, async (rec) => {
       const mod = new Page(browser, page, testInfo);
-      await mod.init(true, { testInfo, joinParameter: 'userdata-bbb_override_default_locale=pt-BR' });
+      await mod.init(true, {
+        testInfo,
+        joinParameter: 'userdata-bbb_override_default_locale=pt-BR',
+      });
       await rec.state(page, {
         id: 'meeting',
         name: 'Sala em pt-BR',
@@ -1357,6 +1590,121 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
     });
   });
 
+  test('variant: small window', async ({ browser }, testInfo) => {
+    skipUnlessTopic('2.1', '2.4', '1.4');
+    const scenario: ScenarioInfo = {
+      id: 'small-window',
+      name: 'Janela pequena',
+      description: `Computador com a janela em ${SMALL_WINDOW.width}×${SMALL_WINDOW.height} (notebook pequeno ou zoom do navegador). Listas e modais passam a ter rolagem: mostra regiões que só rolam com mouse e controles que somem da tela.`,
+      actors: ['variant'],
+    };
+    const small = await browser.newContext({ viewport: SMALL_WINDOW });
+    await auditScenario(testInfo, scenario, async (rec) => {
+      const page = await small.newPage();
+      const mod = new Page(browser, page, testInfo);
+      await mod.init(true, { testInfo, shouldCloseAudioModal: false });
+      await rec.state(page, {
+        id: 'audio-modal',
+        name: 'Modal de áudio (janela pequena)',
+        description: 'Escolha de áudio com pouca altura.',
+        enter: () => mod.hasElement(e.audioModal, 'audio modal'),
+        leave: async () => {
+          if (await mod.checkElement(e.audioModal)) await mod.closeAudioModal();
+        },
+      });
+      await rec.state(page, {
+        id: 'meeting',
+        name: 'Sala (janela pequena)',
+        description: 'Estado principal com pouca altura e largura.',
+      });
+      await standardChecks(rec, page);
+      await rec.state(page, {
+        id: 'settings',
+        name: 'Configurações (janela pequena)',
+        description: 'Modal de configurações, aba inicial, com pouca altura.',
+        enter: () => mod.waitAndClick(e.settingsSidebarButton),
+      });
+      await auditTabs(rec, mod, {
+        idPrefix: 'settings',
+        namePrefix: 'Configurações (janela pequena)',
+        nested: true,
+      });
+      await pressEscape(page);
+      await rec.state(page, {
+        id: 'user-list',
+        name: 'Participantes (janela pequena)',
+        description: 'Painel de participantes com pouca altura.',
+        enter: () => openUserList(mod),
+      });
+      await rec.state(page, {
+        id: 'public-chat',
+        name: 'Chat (janela pequena)',
+        description: 'Chat público com pouca altura.',
+        enter: () => openPublicChat(mod),
+      });
+      await rec.state(page, {
+        id: 'poll-create',
+        name: 'Criar enquete (janela pequena)',
+        description: 'Painel de criação de enquete com pouca altura.',
+        enter: () => openPoll(mod),
+      });
+      await rec.state(page, {
+        id: 'breakout',
+        name: 'Salas de apoio (janela pequena)',
+        description: 'Painel de criação de salas com pouca altura.',
+        ...togglesWith(mod, e.breakoutRoomSidebarButton),
+      });
+      await rec.state(page, {
+        id: 'presentation-upload',
+        name: 'Enviar apresentação (janela pequena)',
+        description: 'Modal de upload de apresentações com pouca altura.',
+        enter: async () => {
+          await mod.waitAndClick(e.mediaAreaButton);
+          await mod.waitAndClick(e.managePresentations);
+        },
+        leave: async () => {
+          await pressEscape(page);
+          await pressEscape(page);
+        },
+      });
+      await rec.state(page, {
+        id: 'webcam-preview',
+        name: 'Prévia da webcam (janela pequena)',
+        description: 'Modal de prévia da câmera com pouca altura.',
+        enter: async () => {
+          // Nothing left open from the previous state, and no tooltip over the camera button.
+          await pressEscape(page);
+          await page.mouse.move(0, 0);
+          await mod.waitAndClick(e.joinVideo);
+          await mod.hasElement(e.startSharingWebcam, 'should display the webcam preview');
+        },
+      });
+      await auditTabs(rec, mod, {
+        idPrefix: 'webcam-preview',
+        namePrefix: 'Prévia da webcam (janela pequena)',
+      });
+      await pressEscape(page);
+      await rec.state(page, {
+        id: 'connection-status',
+        name: 'Status da conexão (janela pequena)',
+        description: 'Modal de status da conexão com pouca altura.',
+        enter: () => mod.waitAndClick(e.connectionStatusBtn),
+      });
+      await auditTabs(rec, mod, {
+        idPrefix: 'connection-status',
+        namePrefix: 'Status da conexão (janela pequena)',
+      });
+      await pressEscape(page);
+      await rec.state(page, {
+        id: 'options-menu',
+        name: 'Menu de opções (janela pequena)',
+        description: 'Menu geral com pouca altura.',
+        ...opensWith(mod, e.optionsButton),
+      });
+    });
+    await small.close();
+  });
+
   test('variant: mobile phone', async ({ browser }, testInfo) => {
     skipUnlessTopic('1.1', '1.3', '1.4', '2.5', '4.1');
     const scenario: ScenarioInfo = {
@@ -1404,7 +1752,11 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
         description: 'Mesmo aparelho girado para paisagem.',
         enter: async () => {
           const size = page.viewportSize();
-          if (size) await page.setViewportSize({ width: size.height, height: size.width });
+          if (size)
+            await page.setViewportSize({
+              width: size.height,
+              height: size.width,
+            });
           await page.waitForTimeout(1500);
         },
       });

@@ -16,7 +16,10 @@ export function announcementRecorderScript() {
   const INSERTED_WITH_MESSAGE_MS = 100;
   const MAX_TEXT = 240;
 
-  const pageWindow = window as unknown as { a11yAuditLog?: unknown[]; a11yAuditRegionSeen?: WeakMap<Element, number> };
+  const pageWindow = window as unknown as {
+    a11yAuditLog?: unknown[];
+    a11yAuditRegionSeen?: WeakMap<Element, number>;
+  };
   // Mark the document, not the window: a tab opened by the app keeps its window object when it
   // navigates from the initial blank page, so a window flag would skip the real document.
   const pageDocument = document as unknown as { a11yAuditObserved?: boolean };
@@ -98,7 +101,11 @@ export function announcementRecorderScript() {
         if (text) record(region, text, now);
       });
     });
-    observer.observe(document.documentElement, { subtree: true, childList: true, characterData: true });
+    observer.observe(document.documentElement, {
+      subtree: true,
+      childList: true,
+      characterData: true,
+    });
   };
   if (document.documentElement) start();
   else document.addEventListener('DOMContentLoaded', start);

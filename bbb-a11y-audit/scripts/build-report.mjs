@@ -103,7 +103,7 @@ function printSummary({ runDir, output, runtime, comparison, issues }) {
   console.log(
     [
       `report: ${join(runDir, 'report.html')}`,
-      `findings: ${output.findings.length} (this phase ${count((f) => f.bucket === 'now')}, backlog ${count((f) => f.bucket === 'backlog')})`,
+      `findings: ${output.findings.length} (this phase ${count((f) => f.bucket === 'now')}, backlog ${count((f) => f.bucket === 'backlog')}, covered by a PR ${count((f) => f.bucket === 'covered')})`,
       `coverage: ${Object.entries(byStatus)
         .map(([status, n]) => `${status} ${n}`)
         .join(', ')}`,

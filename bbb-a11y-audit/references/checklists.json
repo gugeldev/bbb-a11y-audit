@@ -39,6 +39,11 @@
       "id": "4.1.2-h",
       "text": "Names are real text, not leaked objects or ids: no '[object Object]', untranslated message ids, empty strings or 'undefined' in aria-label, title or visible labels used as names.",
       "label": "Nomes são texto de verdade (sem \"[object Object]\", ids de mensagem ou \"undefined\")"
+    },
+    {
+      "id": "4.1.2-i",
+      "text": "Every aria-describedby and aria-labelledby points at exactly one element that belongs to the control (no colliding tooltip ids), and no description just repeats the name (runtime spoken.atRest.brokenReferences, spoken.repeatedDescriptions).",
+      "label": "Descrição e rótulo vêm do elemento certo, sem ids duplicados e sem repetir o nome"
     }
   ],
   "4.1.3": [
@@ -71,6 +76,37 @@
       "id": "4.1.3-f",
       "text": "Announcements do not flood: bursts (many chat messages, many joins) are grouped or throttled, and toasts that auto-dismiss are announced once.",
       "label": "Anúncios não inundam o leitor de tela (rajadas agrupadas, toasts anunciados uma vez)"
+    }
+  ],
+  "1.3.2": [
+    {
+      "id": "1.3.2-a",
+      "text": "Inside every list item, card or tile, no control is read before the content in a way that changes its meaning: a control that does not name its item, read before that item's name (e.g. app tile pin \"Unpin app\" before the app name). Check action bars that only render on hover or focus too. Actions inside an item that keep its meaning (chat message toolbar after the sender) are a usability note, not a fail. Runtime spoken.atRest.orderBeforeContent and spoken.revealedOnHover.withOrderProblems.",
+      "label": "Nenhum controle lido antes do conteúdo a ponto de mudar o sentido (ex.: \"Unpin app\" antes do nome do app); ações que não mudam o sentido são só nota de usabilidade"
+    },
+    {
+      "id": "1.3.2-b",
+      "text": "Every view mode of a panel (grid and list, tabs) was checked for reading order.",
+      "label": "Todos os modos de visualização (grade e lista, abas) foram checados"
+    }
+  ],
+  "2.4.6": [
+    {
+      "id": "2.4.6-a",
+      "text": "Repeated controls (one per item: pin, remove, reply, move) say which item they act on, or the item's name is read right before them (runtime spoken.duplicateNames together with orderBeforeContent).",
+      "label": "Controles repetidos dizem a qual item pertencem (ex.: \"Unpin Polls\", não \"Unpin app\" três vezes)"
+    },
+    {
+      "id": "2.4.6-b",
+      "text": "Panel headings and field labels describe their content (i18n strings).",
+      "label": "Títulos de painéis e rótulos de campos descrevem o conteúdo"
+    }
+  ],
+  "1.3.1": [
+    {
+      "id": "1.3.1-a",
+      "text": "No aria-label or aria-labelledby on an item drops visible information (status, role, badges under a participant's name); runtime spoken.atRest.hiddenVisibleText.",
+      "label": "Nenhum aria-label esconde texto visível do item (ex.: \"Locked\", \"Presenter\" na lista de participantes)"
     }
   ]
 }

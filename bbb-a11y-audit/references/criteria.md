@@ -20,6 +20,8 @@ The goal is that every guideline can be closed completely. Every criterion in sc
 
 `method` is `tool` (axe, a custom check or the static scan decided it), `agent` (you decided it by reading code, screenshots or runtime data) or `human`. `how` is one plain sentence in the report language, e.g. "axe color-contrast em 57 telas, tema claro e escuro" or "li os handlers de teclado de user-list e chat; nenhum atalho de uma tecla".
 
+**No proof, no pass.** `pass` needs evidence that the thing the criterion is about was actually seen: every view mode (grid and list, tabs, themes), every state that only renders on hover or focus, and what a screen reader actually gets. A proxy is not evidence: a keyboard walk in the right order does not show the reading order inside items, and an element having a name does not show the name says which item it belongs to. When only a proxy was checked, the status is `not-covered`, with what is missing.
+
 **Never** mark a criterion `human` or `not-covered` because reading the code would take time: if `S`, `R` or `V` can decide it, decide it (in `full` mode, prioritize core flows but still decide every criterion for the whole client; in `diretriz` mode, go through every flow). Screen-reader confirmation of announcements is recommended (`manualChecks`) but does not block `pass`/`fail` of 4.1.3: decide it from the `announcements` data and the code.
 
 Format: `"coverage": { "1.4.3": { "status": "pass", "method": "tool", "how": "…" }, "1.2.2": { "status": "human", "how": "…", "check": "Legendas do vídeo externo" } }`.
@@ -36,8 +38,8 @@ The EN 301 549 clause for each is `9.` + the number (1.1.1 → 9.1.1.1).
 | 1.2.3 Audio Description or Media Alternative | A | V H | Same as 1.2.1. |
 | 1.2.4 Captions (Live) | AA | R V H | Live captions feature (`audio/audio-graphql/audio-captions`): available, can be turned on by any user, synchronized. That the feature exists and is operable is `R`/`V`; caption accuracy and delay are `H`. |
 | 1.2.5 Audio Description (Prerecorded) | AA | V H | Same as 1.2.1. |
-| 1.3.1 Info and Relationships | A | S R V | Headings in panels, lists rendered as lists (user list, chat), form labels, tables (breakout assignment). axe: `list`, `listitem`, `label`, `heading-order`, `aria-required-children`. |
-| 1.3.2 Meaningful Sequence | A | R V | DOM order vs visual order in the layout manager (absolute positioning of sidebar, media, webcams). Keyboard walk order is a proxy. |
+| 1.3.1 Info and Relationships | A | S R V | Headings in panels, lists rendered as lists (user list, chat, app tiles), form labels, tables (breakout assignment). axe: `list`, `listitem`, `label`, `heading-order`, `aria-required-children`. Runtime `spoken.atRest.hiddenVisibleText`: an item whose `aria-label` replaces visible words ("Locked", "Presenter" under a participant name); `spoken.repeatedItemsMarked` > 0 means repeated items without list semantics exist. |
+| 1.3.2 Meaningful Sequence | A | R V | DOM order vs visual order: the layout manager (absolute positioning of sidebar, media, webcams) and, inside each item, overlaid controls rendered before the content they act on (chat message action bar, app tile pin button). Runtime `states[].extras.spoken.atRest.orderBeforeContent` and `revealedOnHover.withOrderProblems` (items hovered so hover-only bars exist); `overlaid: true` is the strong candidate. It fails only when the order changes the meaning: the control does not say which item it acts on and is read before that item's name, so it gets tied to the wrong item (app tile pin "Unpin app" read before the app name). Actions inside an item that already identify it, read after the item's name and before its text (chat message toolbar), keep the meaning: not a failure; mention as a usability improvement in `summary`, never as a 1.3.2 finding. Keyboard walk order alone does not pass it. |
 | 1.3.3 Sensory Characteristics | A | V | Instructions in locale strings (`public/locales/en.json`) that rely on color, shape or position ("click the green button"). |
 | 1.3.4 Orientation | AA | R V | No orientation lock (`screen.orientation.lock`, CSS forcing landscape). |
 | 1.3.5 Identify Input Purpose | AA | S V | Fields about the user (name in guest lobby, join forms): `autocomplete="name"`, `email`. |
@@ -55,23 +57,23 @@ The EN 301 549 clause for each is `9.` + the number (1.1.1 → 9.1.1.1).
 
 | SC | Lvl | How | What to check in BBB |
 | --- | --- | --- | --- |
-| 2.1.1 Keyboard | A | S R V | Every control reachable and operable by keyboard: custom dropdowns, whiteboard toolbar, video tiles menu, reactions, drag-only features. eslint: `click-events-have-key-events`, `interactive-supports-focus`, `no-static-element-interactions`. Runtime `keyboard` walk. Freehand drawing is the documented exception. The runtime walks only cover the states listed in `bbb-map.md`; other flows need the review (read their key handlers) until decided. |
-| 2.1.2 No Keyboard Trap | A | R V | Runtime `keyboard.possibleTrap`; modals must close with Esc; focus traps in whiteboard and shared notes editors must have a way out. |
+| 2.1.1 Keyboard | A | S R V | Every control reachable and operable by keyboard: custom dropdowns, whiteboard toolbar, video tiles menu, reactions, drag-only features. eslint: `click-events-have-key-events`, `interactive-supports-focus`, `no-static-element-interactions`. Runtime `keyboard` walks (main screens) and `states[].keyboard` (inside every dialog, menu and popover the run opened: `unreached`, `scrollableUnreachable`), including the `small-window` scenario where lists scroll. Freehand drawing is the documented exception. Flows the run never opened need the review (read their key handlers) until decided. |
+| 2.1.2 No Keyboard Trap | A | R V | Runtime `keyboard.possibleTrap` and `states[].keyboard.possibleTrap`; modals must close with Esc; focus traps in whiteboard and shared notes editors must have a way out. |
 | 2.1.4 Character Key Shortcuts | A | S V | Single-key shortcuts (no modifier). BBB shortcuts use Alt+Shift (accesskey), which is fine. Check whiteboard (tldraw) single-letter tool shortcuts: can they be turned off or are they only active when the canvas has focus? Static pattern `single-key-shortcut` lists keydown handlers comparing `key` to a single character. |
 | 2.2.1 Timing Adjustable | A | V | Session or inactivity timeouts (activity check modal), auto-dismissing notifications/toasts with actions in them. |
 | 2.2.2 Pause, Stop, Hide | A | V | Animations over 5 s (emoji rain, raise-hand animation), auto-updating content. Respect `prefers-reduced-motion`. |
 | 2.3.1 Three Flashes or Below Threshold | A | V | Flashing alerts or animations. Usually `pass` after review. |
 | 2.4.1 Bypass Blocks | A | R V | Skip link or landmarks (`main`, `nav`, `aside`). axe: `bypass`, `region`, `landmark-*`. |
 | 2.4.2 Page Titled | A | R | `document.title` per view. Covered by `accessibility/document-title.spec.ts`. |
-| 2.4.3 Focus Order | A | S R V | tabindex > 0, focus moved into modals and returned to the trigger on close, order matches layout. Runtime `focusReturn` shows where focus lands after closing each menu or modal. |
+| 2.4.3 Focus Order | A | S R V | tabindex > 0, focus moved into modals and returned to the trigger on close, order matches layout. Runtime `focusReturn` shows where focus lands after closing each menu or modal; `states[].keyboard.initialFocus` shows where focus goes when each one opens, and `leftModal` flags Tab leaving a modal dialog; `states[].focusAround.afterLeave` shows where focus lands after every state closes (`lost: true` = focus dropped to the page). `spoken…orderBeforeContent` with a focusable control means Tab reaches the action before the content it acts on. |
 | 2.4.4 Link Purpose (In Context) | A | R V | Links in chat and notes are user content (out of scope); app links need meaningful text. axe: `link-name`. |
 | 2.4.5 Multiple Ways | AA | V | Applies to sets of pages. The meeting client is a single application view: usually `na`, explain why. |
-| 2.4.6 Headings and Labels | AA | V | Panel headings and field labels describe the content (i18n strings). |
+| 2.4.6 Headings and Labels | AA | R V | Panel headings and field labels describe the content (i18n strings). Runtime `spoken.duplicateNames`: controls with the same name and role in the same container ("Unpin app" × 3): a candidate when the name does not say which item it belongs to and the item's name is not read right before it (check `orderBeforeContent` for the same item). |
 | 2.4.7 Focus Visible | AA | S R | `outline: none` candidates, runtime `keyboard.stops[].noOutlineOrShadow` candidates. Confirm by reading the styles (background or border change can be a valid indicator). |
 | 2.4.11 Focus Not Obscured (Minimum) | AA | R V | Runtime `keyboard.stops[].obscured`; floating windows, toasts and the actions bar covering focused elements. |
 | 2.5.1 Pointer Gestures | A | V | Pinch zoom or multi-finger gestures in presentation/whiteboard without button alternatives. |
 | 2.5.2 Pointer Cancellation | A | S V | Actions on `onMouseDown`/`onPointerDown`/`onTouchStart` instead of click. |
-| 2.5.3 Label in Name | A | S R V | `aria-label` vs visible text (the i18n label vs `aria-label` on the same Button). axe: `label-content-name-mismatch`. |
+| 2.5.3 Label in Name | A | S R V | `aria-label` vs visible text (the i18n label vs `aria-label` on the same Button). axe: `label-content-name-mismatch`. Runtime `spoken.atRest.hiddenVisibleText` also lists names that drop visible words. |
 | 2.5.4 Motion Actuation | A | V | Device motion APIs. Usually `na`. |
 | 2.5.7 Dragging Movements | AA | V | Drag-only: whiteboard shapes, breakout room assignment, webcam reordering, floating window resize, presentation slide navigation. |
 | 2.5.8 Target Size (Minimum) | AA | R | axe `target-size` (24×24 or spacing). |
@@ -112,6 +114,7 @@ A tool hit is a candidate; it becomes a finding only through its effect on what 
 - `aria-allowed-attr` (an ARIA attribute the role does not allow, such as `aria-selected` or `aria-posinset` on `<button>`): the browser ignores it and nothing wrong reaches the screen reader. Leave it out.
 - `aria-valid-attr-value` counts only through what it breaks. `aria-details` given text instead of an id, so a button loses its name, is a 4.1.2 failure. `aria-controls` pointing to a missing id (tabs without a `tabpanel`) leaves every tab with name, role and state; the tab → panel relationship is 1.3.1, outside guideline 4.1.
 - `aria-haspopup` missing on a menu button is a best practice; missing `aria-expanded` is the failure.
+- Runtime `spoken.atRest.brokenReferences`: an `aria-describedby`/`aria-labelledby` id that exists twice (tooltip ids colliding) gives the control another element's description or name; that reaches the screen reader wrong and fails. A missing id fails only if the name is lost. `spoken.repeatedDescriptions` (the description repeats the name, e.g. "Mute" + "Mute (⌃⌥M)") is read twice: report with the tooltip as one finding.
 
 **4.1.3: requires status messages to reach the screen reader; it says nothing against announcing too much.**
 

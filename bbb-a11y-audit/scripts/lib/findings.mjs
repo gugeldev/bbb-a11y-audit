@@ -29,13 +29,21 @@ function validate(finding, where, issues) {
   if (!EFFORTS.includes(effort)) issues.problem(`${where}: effort must be one of ${EFFORTS.join(', ')}`);
   if (!SOURCES.includes(source)) issues.problem(`${where}: source must be one of ${SOURCES.join(', ')}`);
   if (!location?.file) issues.problem(`${where}: missing location.file`);
+  for (const cover of finding.coveredBy || []) {
+    if (!cover?.ref || !/^https:\/\/github\.com\//.test(cover?.url || ''))
+      issues.problem(`${where}: each coveredBy entry needs "ref" and a https://github.com/ "url"`);
+  }
 }
+
+/** A finding an open pull request already fixes leaves this phase's work but stays visible. */
+const BUCKET_ORDER = ['now', 'backlog', 'covered'];
 
 /**
  * Everything in the topic is fixed in this phase, except what cannot be done inside it: work that
  * depends on an external library or a large effort. The agent can override that with `backlog`.
  */
 function phaseOf(finding, where, issues) {
+  if ((finding.coveredBy || []).length) return { bucket: 'covered', backlogReason: '' };
   const backlog = finding.backlog !== undefined ? !!finding.backlog : finding.effort === 'L' || !!finding.external;
   if (finding.backlog === true && !finding.backlogReason)
     issues.problem(`${where}: "backlog": true needs "backlogReason"`);
@@ -76,6 +84,7 @@ function normalize(finding, index, { resolveShot, issues }) {
     effort: finding.effort,
     bucket,
     backlogReason,
+    coveredBy: (finding.coveredBy || []).map(({ ref, url }) => ({ ref, url })),
     source: finding.source,
     confidence: finding.confidence || 'confirmed',
     location,
@@ -111,10 +120,10 @@ export function normalizeFindings(rawFindings = [], context) {
   return findings;
 }
 
-/** Report order: this phase before backlog, then by impact, then cheapest first. */
+/** Report order: this phase, backlog, already covered by a PR; then by impact, then cheapest first. */
 export function byReportOrder(a, b) {
   return (
-    (a.bucket === b.bucket ? 0 : a.bucket === 'now' ? -1 : 1) ||
+    BUCKET_ORDER.indexOf(a.bucket) - BUCKET_ORDER.indexOf(b.bucket) ||
     IMPACTS.indexOf(a.impact) - IMPACTS.indexOf(b.impact) ||
     EFFORTS.indexOf(a.effort) - EFFORTS.indexOf(b.effort)
   );

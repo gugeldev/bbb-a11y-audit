@@ -30,7 +30,7 @@ describe('build-report', () => {
 
     it('succeeds and prints a summary', () => {
       assert.equal(run.status, 0, run.stderr);
-      assert.match(run.stdout, /findings: 6 \(this phase 3, backlog 3\)/);
+      assert.match(run.stdout, /findings: 6 \(this phase 3, backlog 3, covered by a PR 0\)/);
       assert.match(run.stdout, /coverage: skip 53, fail 2/);
       assert.match(run.stdout, /vs 2026-01-01_1000_d4\.1: 4 new, 1 persisting, 1 regressed, 1 fixed, 1 not re-checked/);
     });
@@ -121,7 +121,7 @@ describe('build-report', () => {
       assert.equal(output.coverage['4.1.2'].status, 'fail');
       assert.equal(output.coverage['4.1.2'].how, 'axe em todas as telas');
       assert.equal(output.coverage['1.4.3'].status, 'skip');
-      assert.equal(output.coverage['4.1.2'].checklist.length, 8);
+      assert.equal(output.coverage['4.1.2'].checklist.length, 9);
       assert.equal(output.coverage['4.1.2'].checklist[0].result, 'fail');
       assert.ok(output.coverage['4.1.2'].checklist[0].label, 'checklist labels come from checklists.json');
     });

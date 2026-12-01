@@ -180,7 +180,7 @@ const VALID_INPUT = {
     '4.1.2': {
       method: 'tool',
       how: 'axe em todas as telas',
-      checklist: [...checklist('4.1.2', ['a'], 'fail'), ...checklist('4.1.2', [...'bcdefgh'], 'pass')],
+      checklist: [...checklist('4.1.2', ['a'], 'fail'), ...checklist('4.1.2', [...'bcdefghi'], 'pass')],
       explored: 'Componentes de terceiros',
     },
     '4.1.3': {
