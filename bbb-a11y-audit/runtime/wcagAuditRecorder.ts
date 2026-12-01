@@ -85,6 +85,18 @@ export interface StateOptions {
   leave?: () => Promise<unknown>;
   /** Set to false to skip the per-state keyboard check (`AuditRecorder.stateCheck`) for this state. */
   keyboard?: boolean;
+  /** Set to false to skip axe on this state (measurement-only states, such as the zoom matrix). */
+  axe?: boolean;
+  /** Only these `stateExtras` keys run on this state (default: all of them). */
+  extras?: string[];
+  /** Inventory ids (`scripts/inventory.mjs`) this state opens, when the automatic match cannot tell. */
+  inventory?: string[];
+}
+
+/** What a `stateExtras` check is told about the state it runs on. */
+export interface ExtraContext {
+  scenarioId: string;
+  stateId: string;
 }
 
 interface AxeNodeSummary {
@@ -131,6 +143,10 @@ interface StateRecord {
   keyboard?: unknown;
   /** Results of the extra per-state checks (`AuditRecorder.stateExtras`), by key (e.g. `spoken`). */
   extras?: Record<string, unknown>;
+  /** Milliseconds each extra took (to tune the cost knobs). */
+  extrasMs?: Record<string, number>;
+  /** Inventory ids this state was tagged with (`StateOptions.inventory`). */
+  inventory?: string[];
   /** Where keyboard focus was right before the state opened and right after it closed (2.4.3). */
   focusAround?: { before: FocusedElement; afterLeave?: FocusedElement };
 }
@@ -302,9 +318,14 @@ export class AuditRecorder {
 
   /**
    * More checks run on every audited state, after `stateCheck` and before `leave`; each result is
-   * stored under `states[].extras[key]`. Skipped when the topic does not overlap `topics`.
+   * stored under `states[].extras[key]`. Skipped when the topic does not overlap `topics` (an empty
+   * `topics` runs in every topic) or when the state limits its extras (`StateOptions.extras`).
    */
-  stateExtras: Array<{ key: string; topics: string[]; run: (page: PlaywrightPage) => Promise<unknown> }> = [];
+  stateExtras: Array<{
+    key: string;
+    topics: string[];
+    run: (page: PlaywrightPage, ctx: ExtraContext) => Promise<unknown>;
+  }> = [];
 
   constructor(
     private readonly scenario: ScenarioInfo,
@@ -324,13 +345,15 @@ export class AuditRecorder {
   async state(page: PlaywrightPage, options: StateOptions): Promise<boolean> {
     const { id, name, description, actor = this.scenario.actors[0], enter, leave } = options;
     const record: StateRecord = { id, name, description, actor, ok: false };
+    if (options.inventory?.length) record.inventory = options.inventory;
     const focusBefore = await focusedElement(page);
     const runStateCheck = !!this.stateCheck && options.keyboard !== false && wants(...this.stateCheck.topics);
     if (runStateCheck && this.stateCheck?.prepare) await this.stateCheck.prepare(page).catch(() => undefined);
     try {
       if (enter) await enter();
       await settle(page);
-      Object.assign(record, await auditWithAxe(page), { ok: true });
+      if (options.axe !== false) Object.assign(record, await auditWithAxe(page));
+      record.ok = true;
     } catch (err) {
       record.error = errorMessage(err, { lines: 3, max: 500 });
     }
@@ -344,13 +367,17 @@ export class AuditRecorder {
     }
     if (record.ok) {
       for (const extra of this.stateExtras) {
-        if (!wants(...extra.topics)) continue;
+        if (extra.topics.length && !wants(...extra.topics)) continue;
+        if (options.extras && !options.extras.includes(extra.key)) continue;
         record.extras = record.extras || {};
+        record.extrasMs = record.extrasMs || {};
+        const started = Date.now();
         try {
-          record.extras[extra.key] = await extra.run(page);
+          record.extras[extra.key] = await extra.run(page, { scenarioId: this.scenario.id, stateId: id });
         } catch (err) {
           record.extras[extra.key] = { error: errorMessage(err, { max: 300 }) };
         }
+        record.extrasMs[extra.key] = Date.now() - started;
       }
     }
     this.states.push(record);

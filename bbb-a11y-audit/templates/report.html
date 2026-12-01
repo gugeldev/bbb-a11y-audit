@@ -571,6 +571,7 @@ __DATA__
     metaRows.push({ label: 'Servidor', value: m.server.url.replace(/^https?:\/\//, ''), mono: true });
     metaRows.push({ label: 'Versão', value: m.server.bbbServerVersion || m.server.html5ClientBuild || 'não informada' });
   }
+  if (D.screenCoverage) metaRows.push({ label: 'Telas abertas', value: D.screenCoverage.covered + ' de ' + D.screenCoverage.total + ' (' + D.screenCoverage.percent + '%)' });
   $('meta').innerHTML = metaRows.map(function (r) { return '<li><span>' + esc(r.label) + '</span> <span class="v' + (r.mono ? ' mono' : '') + '">' + esc(r.value) + '</span></li>'; }).join('');
 
   var cnt = { fail: 0, pass: 0, na: 0, human: 0, notcov: 0 };
@@ -1038,8 +1039,11 @@ __DATA__
     var discarded = D.discarded || [];
     var layers = m.layers || [];
     var screens = scenarios.reduce(function (a, s) { return a + s.states.length; }, 0);
+    var sc = D.screenCoverage;
     var tabs = [{ k: 'layers', label: 'Camadas', n: layers.length }, { k: 'scen', label: 'Cenários', n: scenarios.length + ' · ' + plural(screens, 'tela', 'telas') },
-      { k: 'flows', label: 'Fluxos revisados', n: flows.length }, { k: 'gaps', label: 'Não coberto', n: gaps.length }, { k: 'disc', label: 'Descartados', n: discarded.length }];
+      { k: 'flows', label: 'Fluxos revisados', n: flows.length }, { k: 'gaps', label: 'Não coberto', n: gaps.length }]
+      .concat(sc ? [{ k: 'screens', label: 'Telas não auditadas', n: sc.notAudited.length }] : [])
+      .concat([{ k: 'disc', label: 'Descartados', n: discarded.length }]);
     var html = '<section aria-labelledby="h-testado" style="display: flex; flex-direction: column; gap: 22px">' +
       '<div style="display: flex; flex-direction: column; gap: 10px"><h2 id="h-testado" tabindex="-1" class="h2-lg">O que foi testado</h2>' +
         (notes.summary ? '<p class="pretty prose" style="font-size: 15px; color: var(--fg-2); max-width: 85ch">' + esc(notes.summary) + '</p>' : '') + '</div>' +
@@ -1060,6 +1064,17 @@ __DATA__
       html += flows.length ? '<ul class="grid-auto stg" style="list-style: none; gap: 8px">' + flows.map(function (fl) {
         return '<li class="card" style="border-radius: 16px; padding: 16px 18px; display: flex; flex-direction: column; gap: 4px"><span style="font-size: 14.5px; font-weight: 600">' + esc(fl.name) + '</span><span class="wrap-any pretty" style="font-size: 13px; color: var(--fg-2)">' + esc(fl.description || '') + '</span></li>';
       }).join('') + '</ul>' : '<p class="empty">Nenhum fluxo revisado no código.</p>';
+    } else if (S.ttab === 'screens' && sc) {
+      var KIND = { modal: 'Modal', panel: 'Painel', menu: 'Menu', popover: 'Popover', toast: 'Aviso persistente', tab: 'Aba', screen: 'Tela inteira' };
+      html += '<div style="display: flex; flex-direction: column; gap: 14px"><p class="lead">A rodada abriu ' + sc.covered + ' de ' + sc.total + ' telas que o código do cliente consegue abrir (' + sc.percent + '%). ' +
+        'A lista vem de uma leitura do código (modais, painéis, menus, avisos que não fecham sozinhos, abas e telas inteiras) e é uma lista de lacunas, não uma prova: cada tela abaixo precisa ser auditada ou ter a ausência justificada.</p>' +
+        (sc.notAudited.length ? '<ul class="card" style="list-style: none; display: flex; flex-direction: column; padding: 6px">' + sc.notAudited.map(function (x) {
+          return '<li style="display: flex; flex-direction: column; gap: 3px; padding: 10px 14px"><span style="font-size: 14px; font-weight: 600">' + esc(KIND[x.kind] || x.kind) + ' · <span class="mono">' + esc(x.id) + '</span></span>' +
+            '<span class="mono wrap-any" style="font-size: 12px; color: var(--fg-3)">' + esc(shortPath(x.file)) + ':' + esc(x.line) + (x.triggerHint ? ' · aberto por data-test="' + esc(x.triggerHint) + '"' : '') + (x.noEvidence ? ' · sem data-test próprio: só uma marcação manual do estado prova a cobertura' : '') + '</span></li>';
+        }).join('') + '</ul>' : '<p class="empty">A rodada abriu todas as telas do inventário.</p>') +
+        (sc.unmapped.length ? '<h3 style="font-size: 15px; font-weight: 600">Estados com diálogo ou menu fora do inventário</h3><ul class="card" style="list-style: none; display: flex; flex-direction: column; padding: 6px">' + sc.unmapped.map(function (u) {
+          return '<li class="mono wrap-any" style="font-size: 12px; padding: 8px 14px; color: var(--fg-2)">' + esc(u.state) + ' · ' + esc(u.layers.map(function (l) { return l.role + (l.name ? ' "' + l.name + '"' : '') + (l.dataTest ? ' [' + l.dataTest + ']' : ''); }).join(', ')) + '</li>';
+        }).join('') + '</ul>' : '') + '</div>';
     } else if (S.ttab === 'gaps') {
       html += gaps.length ? '<ul class="stg" style="list-style: none; display: flex; flex-direction: column; gap: 8px">' + gaps.map(function (nc) {
         return '<li class="card" style="border-radius: 16px; padding: 18px 20px; display: flex; flex-direction: column; gap: 6px"><span style="font-size: 15px; font-weight: 600">' + esc(nc.name) + '</span><span style="font-size: 14px; color: var(--fg-2)"><span style="color: var(--fg-3)">Motivo:</span> ' + esc(nc.reason || '') + '</span></li>';

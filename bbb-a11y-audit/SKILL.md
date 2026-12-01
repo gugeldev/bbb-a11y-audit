@@ -14,7 +14,8 @@ Skill directory: the folder that contains this SKILL.md (below: `$SKILL`; in thi
 - `references/static-patterns.md`: static tools, how to triage each pattern, eslint and axe mappings
 - `references/bbb-map.md`: flows, code locations, shared components, how to run the runtime layer
 - `references/manual-checks.md`: screen reader scripts
-- `runtime/`: the runtime layer, installed into the BigBlueButton Playwright suite on first use: `wcagAudit.spec.ts` (the scenarios), `wcagAuditRecorder.ts` (axe, screenshots, one JSON per scenario), `wcagAuditChecks.ts` (keyboard, reflow, text spacing, tooltips, focus return, ARIA states) and `wcagAuditAnnouncements.ts` (records what reaches live regions)
+- `runtime/`: the runtime layer, installed into the BigBlueButton Playwright suite on first use: `wcagAudit.spec.ts` (the scenarios), `wcagAuditRecorder.ts` (axe, screenshots, one JSON per scenario), `wcagAuditChecks.ts` (keyboard, reflow, text spacing, tooltips, focus return, ARIA states), `wcagAuditAnnouncements.ts` (records what reaches live regions), `wcagAuditVisual.ts` (low vision on every state: own contrast computation at rest and on hover, focus indicator and focus obscured per Tab stop, text spacing with and without, tooltips, pinch zoom), `wcagAuditZoom.ts` (browser zoom matrix), `wcagAuditContent.ts` ("sala cheia": the chat, audio and toast content prepared before auditing) and `wcagAuditInventory.ts` (what each state rendered, for the screen coverage)
+- `scripts/inventory.mjs`: every screen the client can open (modals, panels, menus, popovers, persistent toasts, tabs, full screens), read from the source; `build-report.mjs` matches it against the run and lists the screens no state opened
 
 ## 1. Scope and mode
 
@@ -35,6 +36,13 @@ If the request is ambiguous, pick the closest mode and say which one you used. D
 Create the run directory at the repo root: `a11y-reports/<YYYY-MM-DD_HHMM>[_<topic>]/raw/`, e.g. `2026-11-20_1430_d2.1` or `2026-11-20_1500_full`. It must start with the date and time: the report compares against older runs **of the same topic**, meaning the same criteria however they were asked (`principio 4` and `diretriz 4.1` are the same topic), or, the first time, against the latest full run restricted to the topic. The audit must leave no trace in the repository: if `git check-ignore -q a11y-reports/` fails, add `a11y-reports/` to `.git/info/exclude` (local to this clone, never to `.gitignore`).
 
 In `guideline` and `criterion` modes set `meta.guidelines` / `meta.criteria` in findings.input.json (a principle is a guideline entry of one digit: `principio 2` is `"guidelines": ["2"]`), and in every layer look only at what can inform the topic (each step below says how). Criteria outside the topic are left out automatically.
+
+## How a phase is audited (orchestration)
+
+What worked for the low-vision phase: for each phase (a guideline or a set of criteria), the orchestrator runs **two independent reviews** of the same topic and then **a merge**.
+
+- Review 1 and review 2 are separate runs of this skill, in separate run directories, by separate agents. Review 2 **may reuse the raw data** of review 1 (`raw/runtime/`, screenshots, static scans) to save server time, but **not its conclusions**: it does not read review 1's `findings.input.json`, `findings.json` or report before writing its own (for consistency rule 1 it starts from the run before review 1, and build-report must not compare it with review 1: write it where review 1 is not its previous sibling, or say in `meta.summary` that the comparison is with the other review).
+- The merge reads both, re-measures on the server every point where they disagree (a finding only one of them has, the same problem under different criteria, different numbers), and writes the final run, with each finding saying which review found it.
 
 ## Consistency rules (read before auditing)
 
@@ -73,7 +81,15 @@ When it can run, follow "Running the runtime layer" in `references/bbb-map.md` w
 - Read `announcements` (what reached live regions, per actor and moment) for 4.1.3 and 4.1.2: a moment with no announcement where one is expected (someone left, a poll started) is a candidate; `regionCreatedWithMessage: true` means the region was inserted with its text and may not be read.
 - Before turning a 4.1 candidate into a finding, apply "Deciding 4.1 from tool output" in `references/criteria.md`: several axe rules and announcement patterns look like failures and are not.
 - Look at the screenshots of states with findings (`raw/runtime/shots/`), and attach `shots` to findings (see `references/rubric.md`) so the report shows where each problem is.
-- A state with `ok: false` or a check with an error means it was not audited. List it under `meta.notCovered`; do not mark its criteria `pass` because of it.
+- Read the low-vision extras of **every** state (`references/criteria.md` says which criterion each one decides; all are candidates to confirm, never findings by themselves):
+  - `extras.contrast`: own contrast computation from computed styles, compositing every layer behind the text (decides what axe leaves `incomplete`): `failingText` (text and placeholders below 4.5:1 or 3:1 for large text), `failingNonText` (field boundaries, switch tracks, icon-only controls below 3:1), `linkCandidates` (1.4.1: links in running text with less than 3:1 to the text and no underline), `hoverFailing` (the same, measured while hovered), `undecidedText` (text over images or video: decide by looking), `imagesOfTextCandidates` (1.4.5: controls drawn as letters), `theme` (`light`/`dark`). Switches and checkboxes are measured from pixels. Items already listed earlier in the scenario are counted in `repeated`.
+  - `extras.focusVisible`: every Tab stop (ArrowDown in menus) screenshotted focused and unfocused: `noVisibleChange` (2.4.7), `weakChange` (change below 3:1, 1.4.11/2.4.7), `obscured` (2.4.11: share covered and by which toast, alert or dialog), `ariaDisabledFocusable` (disabled-looking controls that still take focus: they need a visible focus too), `measuredStops` (every stop measured, as `[name, data-test, changed pixels, max ratio, % covered]`: the evidence for a pass).
+  - `extras.textSpacing.onlyWithSpacing`: text clipped only once the 1.4.12 spacing is applied (text already cut without it is not 1.4.12).
+  - `extras.tooltips.failing`: tooltips not dismissed by Escape, not hoverable or not persistent (1.4.13).
+  - Scenario `zoom` (`extras.zoom` per window size and state): controls lost at 200% (`pctVisible`, `occludedBy`, `reachableByScroll`, `reachedByTab`, `pctAfterFocus`), the user list height, clipped text; also 320 px, 256 px tall and text-only 200%. Mobile: `checks.pinchZoom`.
+  - `checks.content` (scenario `full-room`): which content states were prepared (chat message kinds, someone talking, raised hand, reaction, muted alert, persistent toast) and which were not possible here. A step that was not possible is a gap for `meta.notCovered`, not a pass.
+- A state with `ok: false` or a check with an error means it was not audited. List it under `meta.notCovered`; do not mark its criteria `pass` because of it. `checks.serverBlocker` means the server configuration blocked a flow (for example a breakout join refused with "Checksums do not match"): say so in `meta.notCovered` and in the final message as a server problem to fix, not a client finding.
+- **Screens not audited.** Before deciding coverage, run `node $SKILL/scripts/inventory.mjs --run <run>` (`build-report.mjs` repeats it into the report as "Telas não auditadas" and prints the share of screens opened). For every screen in `notAudited` that can matter for the topic, either cover it (add a state to the spec, or tag an existing state with `inventory: ['<id>']` when the automatic match cannot see it, and rerun that scenario) or write in `meta.notCovered` why it is not needed or not possible (feature off on this server, needs hardware). `unmapped` lists states whose dialog or menu matched no inventory entry: check them too.
 
 In `diff` and `path` modes, keep only runtime findings that trace back into the scope.
 

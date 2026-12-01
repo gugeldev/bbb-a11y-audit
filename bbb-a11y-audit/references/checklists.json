@@ -108,5 +108,86 @@
       "text": "No aria-label or aria-labelledby on an item drops visible information (status, role, badges under a participant's name); runtime spoken.atRest.hiddenVisibleText.",
       "label": "Nenhum aria-label esconde texto visível do item (ex.: \"Locked\", \"Presenter\" na lista de participantes)"
     }
+  ],
+  "1.4.3": [
+    {
+      "id": "1.4.3-a",
+      "text": "Text contrast was measured by extras.contrast (own computation) in every audited state, light and dark theme; every axe 'incomplete' color-contrast node was decided by it or by looking at the screenshot.",
+      "label": "Contraste de texto medido em todas as telas, tema claro e escuro, incluindo o que o axe deixou como incompleto"
+    },
+    {
+      "id": "1.4.3-b",
+      "text": "Text that only shows on hover or focus was measured hovered/focused (extras.contrast.hoverFailing): menu items, highlighted list items, buttons.",
+      "label": "Texto medido também com hover e foco (itens de menu, destaques)"
+    },
+    {
+      "id": "1.4.3-c",
+      "text": "The content states of full-room were present and measured: chat link, edited, deleted, reply and offline labels, talking indicator, raised hand, reactions, toasts (checks.content).",
+      "label": "Estados de conteúdo medidos: rótulos do chat, quem fala, mão levantada, reações, avisos"
+    }
+  ],
+  "1.4.11": [
+    {
+      "id": "1.4.11-a",
+      "text": "Field boundaries, switch tracks (on and off) and icon-only controls were measured in every state and both themes (extras.contrast.failingNonText).",
+      "label": "Bordas de campos, chaves e ícones medidos em todas as telas e nos dois temas"
+    },
+    {
+      "id": "1.4.11-b",
+      "text": "Focus indicators were measured as the change between focused and unfocused pixels (extras.focusVisible.weakChange), both themes.",
+      "label": "Indicador de foco medido pela diferença de pixels, nos dois temas"
+    }
+  ],
+  "1.4.12": [
+    {
+      "id": "1.4.12-a",
+      "text": "Every state (dialogs, menus, panels, each tab) was compared with and without the spacing; only text clipped with spacing and not without counts (extras.textSpacing.onlyWithSpacing).",
+      "label": "Cada tela comparada com e sem o espaçamento; só conta o que corta com ele"
+    }
+  ],
+  "1.4.13": [
+    {
+      "id": "1.4.13-a",
+      "text": "Tooltips were tested for Escape (pointer still), hoverable and persistent (extras.tooltips, hoverFocus), including tooltips inside dialogs and panels.",
+      "label": "Tooltips testados: Esc, ponteiro sobre eles e permanência"
+    }
+  ],
+  "2.4.7": [
+    {
+      "id": "2.4.7-a",
+      "text": "Every Tab stop of every state was compared focused vs unfocused, light and dark (extras.focusVisible); stops with no visible change are findings unless another indicator exists.",
+      "label": "Cada parada do Tab comparada com e sem foco, nos dois temas"
+    },
+    {
+      "id": "2.4.7-b",
+      "text": "Focusable controls that look disabled (aria-disabled) were checked for a visible focus (extras.focusVisible.ariaDisabledFocusable).",
+      "label": "Botões desabilitados que continuam no Tab mostram o foco"
+    }
+  ],
+  "2.4.11": [
+    {
+      "id": "2.4.11-a",
+      "text": "Focus walks ran with the persistent content on screen (muted alert, persistent toast, raised-hand and other toasts) and no focused control was entirely hidden (extras.focusVisible.obscured).",
+      "label": "Percurso do Tab com aviso de mudo e avisos persistentes na tela; nenhum foco totalmente encoberto"
+    }
+  ],
+  "1.4.4": [
+    {
+      "id": "1.4.4-a",
+      "text": "200% browser zoom was measured at 1280x720, 1366x768, 1440x900, 1536x864 and 1920x1080 with chat open, panels closed, user list open and webcam on (scenario zoom); lost controls reachable neither by scroll nor by Tab are findings.",
+      "label": "Zoom de 200% medido nos 5 tamanhos de notebook, com painéis e webcam"
+    },
+    {
+      "id": "1.4.4-b",
+      "text": "Pinch zoom on a phone works (mobile checks.pinchZoom) and the viewport meta does not block it.",
+      "label": "Pinça funciona no celular"
+    }
+  ],
+  "1.4.1": [
+    {
+      "id": "1.4.1-a",
+      "text": "Links inside chat messages were measured against the surrounding text (extras.contrast.linkCandidates): at least 3:1 and a non-color cue on hover and focus (G183), else a finding (F73).",
+      "label": "Links do chat medidos contra o texto ao lado (G183)"
+    }
   ]
 }

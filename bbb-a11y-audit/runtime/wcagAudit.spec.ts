@@ -1,4 +1,4 @@
-import { devices, Page as PlaywrightPage, TestInfo } from '@playwright/test';
+import { Browser, devices, Page as PlaywrightPage, TestInfo } from '@playwright/test';
 
 import { joinMutedMicrophone } from '../audio/util';
 import { ELEMENT_WAIT_EXTRA_LONG_TIME, ELEMENT_WAIT_LONGER_TIME, ELEMENT_WAIT_TIME } from '../core/constants';
@@ -20,22 +20,26 @@ import {
   checkKeyboard,
   checkMenuSelection,
   checkReflow,
-  checkStateChange,
   checkSpoken,
+  checkStateChange,
   checkStateKeyboard,
   checkTextSpacing,
   markStateBaseline,
 } from './wcagAuditChecks';
+import { prepareContent, RoomActors } from './wcagAuditContent';
+import { surfacesExtra } from './wcagAuditInventory';
 import {
   auditOutDir,
   AuditRecorder,
   errorMessage,
   pressEscape,
-  settle,
   ScenarioInfo,
+  settle,
   StateOptions,
   wants,
 } from './wcagAuditRecorder';
+import { checkPinchZoom, visualExtras } from './wcagAuditVisual';
+import { zoomExtra, ZoomSize, zoomSizes } from './wcagAuditZoom';
 
 /**
  * WCAG 2.2 AA runtime audit used by the bbb-a11y-audit agent skill.
@@ -164,6 +168,25 @@ const togglesWith = (user: Page, trigger: string): Steps => ({
   leave: () => user.waitAndClick(trigger),
 });
 
+/** Like `opensWith`, but with the keyboard: works when a toast or alert covers the trigger. */
+const opensWithKeyboard = (user: Page, trigger: string): Steps => ({
+  enter: async () => {
+    await user.page.locator(trigger).first().focus();
+    await user.page.keyboard.press('Enter');
+    await user.page.waitForTimeout(500);
+  },
+  leave: () => pressEscape(user.page),
+});
+
+/** Clicks through JavaScript: at high zoom the control may be outside the viewport. */
+async function jsClick(page: PlaywrightPage, selector: string) {
+  const loc = page.locator(selector).first();
+  if (!(await loc.count())) return false;
+  await loc.evaluate((el: HTMLElement) => el.click());
+  await page.waitForTimeout(1500);
+  return true;
+}
+
 /**
  * Runs one scenario: records everything into its JSON even when a step fails halfway, so a broken
  * flow shows up in the report as states that were not audited instead of a missing scenario.
@@ -173,12 +196,28 @@ async function auditScenario(testInfo: TestInfo, scenario: ScenarioInfo, body: (
   const rec = new AuditRecorder(scenario, auditOutDir(testInfo.outputPath('a11y-audit')));
   // Every dialog, menu or popover a state opens is walked with the keyboard (2.1.1, 2.1.2, 2.4.3).
   rec.stateCheck = {
-    topics: ['2.1', '2.4'],
+    topics: ['2.1', '2.4.3'],
     prepare: markStateBaseline,
     run: (page) => checkStateKeyboard(page),
   };
-  // What a screen reader says in every state: order, repeated names, hidden text, broken references.
-  rec.stateExtras.push({ key: 'spoken', topics: ['1.3', '2.4', '2.5', '4.1'], run: (page) => checkSpoken(page) });
+  // Order matters: what was rendered and the contrast at rest come before anything hovers or
+  // focuses (checkSpoken hovers list items, the focus walk and the tooltip check move focus).
+  const [contrast, textSpacing, focusVisible, tooltips] = visualExtras();
+  rec.stateExtras.push(
+    // What the state rendered, so build-report can list the screens no state opened.
+    surfacesExtra(),
+    // Low vision: contrast at rest and on hover, text spacing, focus indicator and obscured, tooltips.
+    contrast,
+    textSpacing,
+    // What a screen reader says in every state: order, repeated names, hidden text, broken references.
+    {
+      key: 'spoken',
+      topics: ['1.3.1', '1.3.2', '2.4.3', '2.4.6', '2.5.3', '4.1.2'],
+      run: (page) => checkSpoken(page),
+    },
+    focusVisible,
+    tooltips,
+  );
   try {
     await body(rec);
   } catch (err) {
@@ -671,6 +710,28 @@ async function auditMediaAndSharing(rec: AuditRecorder, mod: Page) {
     description: 'Menu principal do quadro branco.',
     ...opensWith(mod, e.wbOptions),
   });
+  // The style panel of the draw tool: sizes S/M/L/XL and fonts are drawn as images (1.4.5).
+  await rec.state(page, {
+    id: 'whiteboard-styles',
+    name: 'Estilos do quadro branco',
+    description: 'Painel de estilos da ferramenta de desenho (cores, tamanhos S/M/L/XL, fontes).',
+    enter: async () => {
+      await page.locator('[data-testid="tools.draw"]').first().click();
+      await page
+        .locator('[data-testid="main.style-menu"], [data-testid="mobile.styles"], button[title*="Styles"]')
+        .first()
+        .click();
+      await page.locator('.tlui-style-panel').first().waitFor({ timeout: ELEMENT_WAIT_TIME });
+    },
+    leave: async () => {
+      await pressEscape(page);
+      await page
+        .locator('[data-testid="tools.select"]')
+        .first()
+        .click()
+        .catch(() => undefined);
+    },
+  });
   await rec.state(page, {
     id: 'webcam-preview',
     name: 'Prévia da webcam',
@@ -957,6 +1018,132 @@ async function auditAttendeeRemoved(rec: AuditRecorder, mod: Page, att: Page) {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Breakout rooms from the inside
+// ---------------------------------------------------------------------------------------------
+
+// bbb-web answers a breakout join whose checksum it cannot verify with this (XML or an error page):
+// the server's shared secret is out of sync, which no client change can fix.
+const CHECKSUM_ERROR = /checksum(s do not match|Error)/i;
+
+/**
+ * Waits until a breakout room client loads in `tab` (its audio modal, closed here so the room itself
+ * gets audited, or the actions bar). On a remote server a room takes well over the usual wait. A
+ * checksum error from bbb-web is reported as a server configuration blocker (`checks.serverBlocker`)
+ * and throws, so the state says why it did not open.
+ */
+async function waitForRoom(rec: AuditRecorder, tab: PlaywrightPage, who: string) {
+  const audioModal = `${e.audioModal}:visible, ${e.audioSettingsModal}:visible`;
+  const deadline = Date.now() + ROOM_LOAD_TIMEOUT;
+  while (Date.now() < deadline) {
+    const loaded = await tab
+      .locator(`${audioModal}, ${e.actionsBarBackground}:visible`)
+      .first()
+      .waitFor({ timeout: 2000 })
+      .then(() => true)
+      .catch(() => false);
+    if (loaded) {
+      if (await tab.locator(audioModal).count()) await tab.locator(e.closeModal).first().click();
+      return;
+    }
+    const content = await tab.content().catch(() => '');
+    if (CHECKSUM_ERROR.test(content)) {
+      const blocker = {
+        kind: 'server-config',
+        what: `breakout room join (${who})`,
+        message:
+          'bbb-web recusou a entrada na sala de grupo: "Checksums do not match". O segredo compartilhado do servidor está dessincronizado (bbb-web × cliente); ajuste a configuração do servidor (bbb-conf --secret / securitySalt) e rode de novo.',
+        url: tab.url().replace(/(sessionToken|checksum)=[^&]+/g, '$1=…'),
+      };
+      rec.note('serverBlocker', blocker);
+      throw new Error(`BLOQUEIO DE CONFIGURAÇÃO DO SERVIDOR (não é falha do cliente): ${blocker.message}`);
+    }
+  }
+  throw new Error(`breakout room did not load for ${who} in ${ROOM_LOAD_TIMEOUT / 1000} s`);
+}
+
+/** Menus and the dark theme inside a breakout room, as `actor` (the room is a client of its own). */
+async function auditInsideRoom(rec: AuditRecorder, user: Page, actor: 'attendee' | 'moderator') {
+  const who = actor === 'attendee' ? 'participante' : 'moderador';
+  const prefix = actor === 'attendee' ? 'attendee-room' : 'mod-room';
+  const { page } = user;
+  await page.bringToFront();
+  await rec.state(page, {
+    id: `${prefix}-options-menu`,
+    name: `Menu de opções na sala de grupo (${who})`,
+    description: 'Menu de opções dentro da sala, com "Voltar para a sala principal".',
+    actor,
+    ...opensWith(user, e.optionsButton),
+  });
+  await rec.state(page, {
+    id: `${prefix}-leave-menu`,
+    name: `Menu de sair na sala de grupo (${who})`,
+    description: 'Menu do botão de saída dentro da sala de grupo.',
+    actor,
+    ...opensWith(user, e.leaveMeetingDropdown),
+  });
+  if (actor !== 'attendee') return;
+  // Dark theme inside the room: the menus' highlighted item is where the dark theme failed before.
+  const dark = await rec.state(page, {
+    id: `${prefix}-dark`,
+    name: `Sala de grupo no tema escuro (${who})`,
+    description: 'Sala de grupo com o tema escuro ligado nas configurações da própria sala.',
+    actor,
+    enter: async () => {
+      await user.waitAndClick(e.settingsSidebarButton);
+      await user.waitAndClick(e.darkModeToggleBtn);
+      await user.waitAndClick(e.saveSettingsButton);
+      await page.waitForTimeout(2000);
+    },
+  });
+  if (!dark) return;
+  await rec.state(page, {
+    id: `${prefix}-dark-options-menu`,
+    name: `Menu de opções no tema escuro (${who}, sala de grupo)`,
+    description: 'Menu de opções da sala de grupo no tema escuro.',
+    actor,
+    ...opensWith(user, e.optionsButton),
+  });
+}
+
+/** The moderator joins room 1 from the running rooms panel and audits the room from the inside. */
+async function auditModeratorInRoom(rec: AuditRecorder, mod: Page, browser: Browser, testInfo: TestInfo) {
+  const context = mod.page.context();
+  let tab: PlaywrightPage | null = null;
+  const opened = await rec.state(mod.page, {
+    id: 'mod-in-room',
+    name: 'Dentro da sala de grupo (moderador)',
+    description: 'O moderador entra na sala 1 pelo painel de salas em andamento.',
+    actor: 'moderator',
+    enter: async () => {
+      if (
+        !(await mod.page
+          .locator(e.roomOptions1)
+          .isVisible()
+          .catch(() => false))
+      )
+        await mod.waitAndClick(e.breakoutRoomSidebarButton);
+      const newTab = context.waitForEvent('page', { timeout: ELEMENT_WAIT_EXTRA_LONG_TIME });
+      await mod.waitAndClick(e.roomOptions1);
+      await mod.waitAndClick(e.askJoinRoom1);
+      tab = await newTab;
+      await pressEscape(mod.page);
+      await tab.bringToFront();
+      await waitForRoom(rec, tab, 'o moderador');
+    },
+  });
+  // The state above ran on the main room page; audit the room tab itself too.
+  if (!opened || !tab) return;
+  const room = new Page(browser, tab, testInfo);
+  await rec.state(tab, {
+    id: 'mod-room',
+    name: 'Sala de grupo vista pelo moderador',
+    description: 'Cliente da sala de grupo aberto pelo moderador.',
+    actor: 'moderator',
+  });
+  await auditInsideRoom(rec, room, 'moderator');
+}
+
+// ---------------------------------------------------------------------------------------------
 // Scenarios
 // ---------------------------------------------------------------------------------------------
 
@@ -1161,20 +1348,12 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
       await att.waitAndClick(e.modalConfirmButton);
       const room = (await roomTab) || att.page;
       await room.waitForLoadState('domcontentloaded');
-      // The room is a whole new client loading in a tab: on a remote server it takes well over the
-      // usual wait. It opens on its audio modal, or straight on the meeting (the actions bar renders
-      // with or without a presentation). The audio modal is closed so the room itself gets audited.
-      const audioModal = `${e.audioModal}:visible, ${e.audioSettingsModal}:visible`;
-      await room
-        .locator(`${audioModal}, ${e.actionsBarBackground}:visible`)
-        .first()
-        .waitFor({ timeout: ROOM_LOAD_TIMEOUT });
-      if (await room.locator(audioModal).count()) await room.locator(e.closeModal).first().click();
-      await rec.state(room, {
+      const roomOk = await rec.state(room, {
         id: 'attendee-in-room',
         name: 'Dentro da sala de grupo (participante)',
         description: 'Cliente da sala de grupo, com o tempo restante.',
         actor: 'attendee',
+        enter: () => waitForRoom(rec, room, 'o participante'),
       });
       await rec.state(mod.page, {
         id: 'mod-rooms-running',
@@ -1237,6 +1416,9 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
       await rec.collectAnnouncements(room, 'participante na sala de grupo: 30 s sem interagir');
       await rec.collectAnnouncements(mod.page, 'moderador na sala principal: 30 s sem interagir');
       rec.note('idleSeconds', BREAKOUT_IDLE_MS / 1000);
+
+      if (roomOk) await auditInsideRoom(rec, new Page(browser, room, testInfo), 'attendee');
+      await auditModeratorInRoom(rec, mod, browser, testInfo);
     });
   });
 
@@ -1283,6 +1465,7 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
         name: 'Pedidos de entrada (moderador)',
         description: 'Painel do moderador com o convidado aguardando.',
         actor: 'moderator',
+        inventory: ['panel:waiting-users'],
         enter: async () => {
           await openUserList(mod);
           await mod.waitAndClick(e.guestWaitingUsers);
@@ -1587,6 +1770,246 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
         description: 'Modal de configurações no tema escuro.',
         ...opensWith(mod, e.settingsSidebarButton),
       });
+      // Every menu, panel and dialog the contrast checks must see in the dark theme too.
+      for (const [id, name, steps] of [
+        ['options-menu', 'Menu de opções', opensWith(mod, e.optionsButton)],
+        ['leave-menu', 'Menu de sair', opensWith(mod, e.leaveMeetingDropdown)],
+        ['media-area-menu', 'Menu da área de mídia', opensWith(mod, e.mediaAreaButton)],
+        ['reactions', 'Reações', opensWith(mod, e.reactionsButton)],
+        ['poll-create', 'Criar enquete', togglesWith(mod, e.pollSidebarButton)],
+        ['timer', 'Timer', togglesWith(mod, e.timerStopwatchFeature)],
+        ['breakout', 'Salas de grupo', togglesWith(mod, e.breakoutRoomSidebarButton)],
+        ['lock-viewers', 'Travar participantes', { enter: () => openLockViewers(mod), leave: () => pressEscape(page) }],
+        ['connection-status', 'Status da conexão', opensWith(mod, e.connectionStatusBtn)],
+        [
+          'webcam-preview',
+          'Prévia da webcam',
+          {
+            enter: async () => {
+              await mod.waitAndClick(e.joinVideo);
+              await mod.hasElement(e.startSharingWebcam, 'should display the webcam preview');
+            },
+            leave: () => pressEscape(page),
+          },
+        ],
+        [
+          'presentation-upload',
+          'Enviar apresentação',
+          {
+            enter: async () => {
+              await mod.waitAndClick(e.mediaAreaButton);
+              await mod.waitAndClick(e.managePresentations);
+            },
+            leave: async () => {
+              await pressEscape(page);
+              await pressEscape(page);
+            },
+          },
+        ],
+      ] as [string, string, Steps][]) {
+        await rec.state(page, {
+          id,
+          name: `${name} no tema escuro`,
+          description: `${name} com o tema escuro ligado.`,
+          ...steps,
+        });
+      }
+    });
+  });
+
+  test('full room: content that reveals low-vision problems', async ({ browser, context, page }, testInfo) => {
+    skipUnlessTopic('1.4', '2.4', '1.3', '4.1');
+    const scenario: ScenarioInfo = {
+      id: 'full-room',
+      name: 'Sala cheia',
+      description:
+        'Moderador e participante numa sala gravável, preparada antes de auditar: chat com mensagem simples, com link, editada, apagada, resposta e de alguém que saiu; participante falando (microfone falso), com a mão levantada e uma reação; moderador mudo falando (aviso de mudo) e o aviso persistente de confirmação de gravação aberto. Audita a sala, os painéis e os menus assim, nos temas claro e escuro, e a visão do participante.',
+      actors: ['moderator', 'attendee'],
+    };
+    await auditScenario(testInfo, scenario, async (rec) => {
+      await installAnnouncementRecorder(context);
+      const users = new MultiUsers(browser, context);
+      await users.initModPage(page, { testInfo, createParameter: RECORDED_MEETING });
+      await users.initUserPage(context, { testInfo });
+      const actors: RoomActors = { users, context, mod: users.modPage, att: users.userPage };
+      const { mod, att } = actors;
+      await prepareContent(rec, actors);
+      await mod.page.bringToFront();
+      await mod.page.mouse.move(1, 1);
+      const states: Array<[string, string, Steps]> = [
+        ['meeting', 'Sala cheia', {}],
+        ['chat', 'Chat com todos os tipos de mensagem', { enter: () => openPublicChat(mod) }],
+        ['user-list', 'Lista de usuários com fala, mão e reação', { enter: () => openUserList(mod) }],
+        ['audio-menu', 'Menu de áudio', opensWithKeyboard(mod, e.audioDropdownMenu)],
+        ['options-menu', 'Menu de opções', opensWithKeyboard(mod, e.optionsButton)],
+        ['leave-menu', 'Menu de sair', opensWithKeyboard(mod, e.leaveMeetingDropdown)],
+        ['media-area-menu', 'Menu da área de mídia', opensWithKeyboard(mod, e.mediaAreaButton)],
+      ];
+      for (const theme of ['light', 'dark']) {
+        if (theme === 'dark') {
+          try {
+            await mod.waitAndClick(e.settingsSidebarButton);
+            await mod.waitAndClick(e.darkModeToggleBtn);
+            await mod.waitAndClick(e.saveSettingsButton);
+            await mod.page.waitForTimeout(1500);
+          } catch (err) {
+            rec.note('darkModeError', errorMessage(err));
+            break;
+          }
+        }
+        for (const [id, name, steps] of states) {
+          await rec.state(mod.page, {
+            id: theme === 'dark' ? `dark-${id}` : id,
+            name: theme === 'dark' ? `${name} (tema escuro)` : name,
+            description: `${name}, com o conteúdo preparado (ver checks.content), tema ${theme === 'dark' ? 'escuro' : 'claro'}.`,
+            actor: 'moderator',
+            ...steps,
+          });
+        }
+      }
+      await att.page.bringToFront();
+      await rec.state(att.page, {
+        id: 'attendee-meeting',
+        name: 'Sala cheia (participante)',
+        description: 'Visão do participante que está falando, com a mão levantada.',
+        actor: 'attendee',
+      });
+      await rec.state(att.page, {
+        id: 'attendee-chat',
+        name: 'Chat cheio (participante)',
+        description: 'Chat visto pelo participante: mensagens editada, apagada, resposta e de quem saiu.',
+        actor: 'attendee',
+        enter: () => openPublicChat(att),
+      });
+      await mod.page.bringToFront();
+      if (await mod.checkElement(e.cancelRecordingButton))
+        await mod.waitAndClick(e.cancelRecordingButton).catch(() => undefined);
+    });
+  });
+
+  test('variant: browser zoom at laptop sizes', async ({ browser }, testInfo) => {
+    skipUnlessTopic('1.4.4', '1.4.10', '2.4.11');
+    const scenario: ScenarioInfo = {
+      id: 'zoom',
+      name: 'Zoom do navegador',
+      description:
+        'Zoom de 200% nas janelas de notebook mais comuns (1280×720, 1366×768, 1440×900, 1536×864, 1920×1080) e 150% como referência, emulado como o navegador faz (viewport com metade do tamanho e densidade de pixels 2). Em cada tamanho, com o chat aberto, com os painéis fechados, com a lista de usuários aberta e com a webcam ligada: mede o que fica fora da tela ou coberto na barra de ações, barra superior, navegação lateral, barra da apresentação, barra do quadro e painéis, se rola e se o Tab chega. Também 320 px de largura, 256 px de altura e texto a 200%.',
+      actors: ['moderator'],
+    };
+    await auditScenario(testInfo, scenario, async (rec) => {
+      rec.stateExtras.push(zoomExtra());
+      const byDsf = new Map<number, ZoomSize[]>();
+      for (const size of zoomSizes()) byDsf.set(size.dsf, [...(byDsf.get(size.dsf) || []), size]);
+      const zoomStates: Array<[string, string, (mod: Page) => Promise<unknown>]> = [
+        [
+          'chat-open',
+          'Chat aberto (como a sala abre)',
+          async (mod) => {
+            if (!(await mod.page.locator(e.hidePublicChat).isVisible()))
+              await jsClick(mod.page, e.messagesSidebarButton);
+          },
+        ],
+        [
+          'panels-closed',
+          'Painéis fechados',
+          async (mod) => {
+            if (await mod.page.locator(e.hidePublicChat).isVisible()) await jsClick(mod.page, e.hidePublicChat);
+          },
+        ],
+        ['user-list', 'Lista de usuários aberta', (mod) => jsClick(mod.page, e.usersListSidebarButton)],
+        [
+          'webcam-chat',
+          'Webcam ligada e chat aberto',
+          async (mod) => {
+            if (await mod.page.locator(e.userListPanel).isVisible()) await jsClick(mod.page, e.usersListSidebarButton);
+            if (!(await mod.page.locator(e.hidePublicChat).isVisible()))
+              await jsClick(mod.page, e.messagesSidebarButton);
+            await jsClick(mod.page, e.joinVideo);
+            await mod.page
+              .locator(e.startSharingWebcam)
+              .waitFor({ state: 'attached', timeout: ELEMENT_WAIT_LONGER_TIME });
+            await jsClick(mod.page, e.startSharingWebcam);
+            await mod.page
+              .locator(e.leaveVideo)
+              .first()
+              .waitFor({ state: 'attached', timeout: ELEMENT_WAIT_LONGER_TIME });
+            await mod.page.waitForTimeout(3000);
+          },
+        ],
+      ];
+      const join = async (viewport: { width: number; height: number }, deviceScaleFactor: number) => {
+        const ctx = await browser.newContext({ viewport, deviceScaleFactor });
+        const zoomPage = await ctx.newPage();
+        const mod = new Page(browser, zoomPage, testInfo);
+        await mod.init(true, { testInfo });
+        // Transient toasts (audio joined, etc.) would cover controls for a few seconds.
+        await zoomPage.addStyleTag({ content: '.Toastify, .Toastify__toast-container { display: none !important; }' });
+        await zoomPage.waitForTimeout(2000);
+        return { ctx, mod };
+      };
+      for (const [dsf, sizes] of byDsf) {
+        const largest = sizes.reduce((a, b) => (a.viewport.width >= b.viewport.width ? a : b));
+        const { ctx, mod } = await join(largest.viewport, dsf);
+        try {
+          for (const [id, name, setup] of zoomStates) {
+            try {
+              await mod.page.setViewportSize(largest.viewport);
+              await settle(mod.page, 2);
+              await setup(mod);
+            } catch (err) {
+              rec.note(`zoom-${id}-x${dsf}Error`, errorMessage(err));
+              continue;
+            }
+            for (const size of sizes) {
+              await rec.state(mod.page, {
+                id: `${id}@${size.id}`,
+                name: `${name}: janela ${size.window} a ${size.zoom}%`,
+                description: `Viewport ${size.viewport.width}×${size.viewport.height} com densidade ${size.dsf} (janela ${size.window} com zoom de ${size.zoom}%).`,
+                axe: false,
+                keyboard: false,
+                extras: ['surfaces', 'zoom'],
+                enter: async () => {
+                  await mod.page.setViewportSize(size.viewport);
+                  await mod.page.waitForTimeout(2500);
+                },
+              });
+            }
+          }
+        } finally {
+          await ctx.close();
+        }
+      }
+      // 1.4.10 at its limits (320 px wide, 256 px tall) and 1.4.4 text-only resize (root font 200%).
+      const { ctx, mod } = await join({ width: 1366, height: 768 }, 1);
+      try {
+        for (const [id, name, viewport, rootFont] of [
+          ['reflow-320', 'Largura de 320 px (refluxo)', { width: 320, height: 640 }, ''],
+          ['reflow-h256', 'Altura de 256 px (refluxo)', { width: 1280, height: 256 }, ''],
+          ['text-200', 'Só o texto a 200%', { width: 1366, height: 768 }, '200%'],
+        ] as [string, string, { width: number; height: number }, string][]) {
+          await rec.state(mod.page, {
+            id,
+            name,
+            description: `Viewport ${viewport.width}×${viewport.height}${rootFont ? ', fonte raiz a 200%' : ''}.`,
+            axe: false,
+            keyboard: false,
+            extras: ['surfaces', 'zoom'],
+            enter: async () => {
+              await mod.page.setViewportSize(viewport);
+              await mod.page.evaluate((f) => {
+                document.documentElement.style.fontSize = f;
+              }, rootFont);
+              await mod.page.waitForTimeout(2500);
+            },
+            leave: () =>
+              mod.page.evaluate(() => {
+                document.documentElement.style.fontSize = '';
+              }),
+          });
+        }
+      } finally {
+        await ctx.close();
+      }
     });
   });
 
@@ -1733,6 +2156,8 @@ test.describe('WCAG audit', { tag: '@a11y-audit' }, () => {
           if (await mod.checkElement(e.audioModal)) await mod.closeAudioModal();
         },
       });
+      // 1.4.4 on phones: does a two-finger pinch zoom the client (viewport meta + real gesture)?
+      await rec.check('pinchZoom', () => checkPinchZoom(page, phone), ['1.4.4']);
       await rec.state(page, {
         id: 'public-chat',
         name: 'Chat no celular',

@@ -23,6 +23,7 @@ import { applyChecklists, buildCoverage } from './lib/coverage.mjs';
 import { verifyEvidence } from './lib/evidence.mjs';
 import { byReportOrder, normalizeFindings } from './lib/findings.mjs';
 import { compareWithHistory } from './lib/history.mjs';
+import { inventoryCoverage, scanInventory } from './lib/inventory.mjs';
 import { fail, Issues } from './lib/issues.mjs';
 import {
   auditedServer,
@@ -83,6 +84,22 @@ function buildMeta(meta, { git, previous, server }) {
   };
 }
 
+/**
+ * Which openable screens of the client (scripts/inventory.mjs) the runtime states covered. A gap
+ * list for the agent and the report ("Telas não auditadas"); it never fails the build.
+ */
+function screenCoverage(runDir, repoRoot, runtime, issues) {
+  if (!runtime.scenarios.length || !repoRoot) return null;
+  try {
+    const inventory = scanInventory(repoRoot);
+    writeFileSync(join(runDir, 'raw', 'inventory.json'), `${JSON.stringify(inventory, null, 2)}\n`);
+    return inventoryCoverage(inventory, runtime.scenarios);
+  } catch (err) {
+    issues.warn(`screen inventory skipped: ${err.message}`);
+    return null;
+  }
+}
+
 /** The report is the template with the data inlined; `<` is escaped so the JSON cannot close the script tag. */
 function writeReport(runDir, data) {
   const json = JSON.stringify(data).replace(/</g, '\\u003c');
@@ -108,6 +125,9 @@ function printSummary({ runDir, output, runtime, comparison, issues }) {
         .map(([status, n]) => `${status} ${n}`)
         .join(', ')}`,
       `runtime: ${runtime.scenarios.length} scenarios, ${runtime.states.size} states, ${Object.keys(runtime.shots).length} screenshots embedded`,
+      output.screenCoverage
+        ? `screens: ${output.screenCoverage.covered}/${output.screenCoverage.total} openable screens audited (${output.screenCoverage.percent}%), ${output.screenCoverage.notAudited.length} not audited, ${output.screenCoverage.unmapped.length} states with an unmapped dialog or menu`
+        : 'screens: no inventory (no runtime data or no repository)',
       previous
         ? `vs ${previous.name}: ${count((f) => f.status === 'new')} new, ${count((f) => f.status === 'persisting')} persisting, ${count((f) => f.status === 'regressed')} regressed, ${fixed.length} fixed, ${notRechecked.length} not re-checked`
         : 'first run: nothing to compare with',
@@ -151,6 +171,7 @@ function main() {
     notRechecked: comparison.notRechecked,
     discarded: input.discarded || [],
     manualChecks: input.manualChecks || [],
+    screenCoverage: screenCoverage(runDir, git('rev-parse --show-toplevel'), runtime, issues),
   };
   writeFileSync(join(runDir, 'findings.json'), `${JSON.stringify(output, null, 2)}\n`);
   writeReport(runDir, { ...output, shots: runtime.shots });

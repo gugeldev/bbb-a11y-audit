@@ -10,12 +10,15 @@ import { isWcagCriterion } from './wcag.mjs';
 const SCENARIO_ORDER = [
   'moderator',
   'interactions',
+  'full-room',
   'breakout',
   'guest',
   'pre-flight',
   'connection',
   'locale-pt-br',
   'dark-theme',
+  'small-window',
+  'zoom',
   'mobile',
 ];
 const MAX_CHECK_ERROR = 300;
@@ -138,7 +141,10 @@ export function axeEvidenceByCriterion(scenarios) {
 }
 
 function summarizeCheck([id, value]) {
-  const error = (value && typeof value === 'object' && value.error) || (id.endsWith('Error') ? String(value) : '');
+  const blocker =
+    id === 'serverBlocker' && value && typeof value === 'object' ? `server configuration: ${value.message}` : '';
+  const error =
+    (value && typeof value === 'object' && value.error) || blocker || (id.endsWith('Error') ? String(value) : '');
   return { id, ok: !error, error: error ? String(error).slice(0, MAX_CHECK_ERROR) : '' };
 }
 
